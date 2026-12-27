@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Encrypted safe inside an Obsidian vault for notes, images, PDFs and any other file.",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "node esbuild.config.mjs production",
