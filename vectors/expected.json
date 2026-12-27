@@ -1,0 +1,149 @@
+{
+  "note": "試験専用の値。実際の金庫では使わないこと。",
+  "password": "試験用 ﾊﾟｽﾜｰﾄﾞ correct horse 2026",
+  "current_epoch_no": 2,
+  "keys": [
+    {
+      "file": "keys/c712d0f55106e045e4f71119d6e11b96.enc",
+      "epoch_no": 1,
+      "password": "old password before leak",
+      "ikm": "1491d7d4782624e0027d32cafa3c28e4a014e57f7f9659e25ee38e6277934d08",
+      "kek": "9c276f488cfaacbf658a41c497805299cd89858f64a0bdce1c43d87598ebf44e",
+      "vmk": "2826fbd22dac7bb26ba28c0323792a615fd5d50f175dd1cb776e7513849f8163",
+      "wk": "83e7ebba46f34b9442b15de0d80ed323747a55adefcf478ac85a9168b6442f4a",
+      "mk": "61a5dff36f511bb27da3ab6837d4b9ba6c3fe628ba5c3cc95096cc69a6ca097f"
+    },
+    {
+      "file": "keys/2f72a3533b2cf8084f5e74cfefe45a41.enc",
+      "epoch_no": 2,
+      "password": "試験用 ﾊﾟｽﾜｰﾄﾞ correct horse 2026",
+      "ikm": "3800bfefdf6d356d9dd6418e8934f8f1df6e7dc79fe286290260c9a22c1a2dd2",
+      "kek": "b095349403c70bf6a06b00aec0d393f3c9236c400b65aa53e169821e6ee4b76d",
+      "vmk": "4856ff99e6aee8d8a4e6876664364d868d6e75ef73af5e477473db934a13f56f",
+      "wk": "87adb0cd4b31a3ae5714c72bc30b36693b347b303e63811ccfc88925b84043a8",
+      "mk": "126635675fc74de81c79b9e9d2fb8af6a11d7d40a4ccc7ef133659871df1b751"
+    }
+  ],
+  "items": [
+    {
+      "item_id": "ad3c2d5d15d75a7dca86e26aa3a12a1a",
+      "kind": "file",
+      "path": [
+        "..⁄外へ出る名前"
+      ],
+      "conflict": false,
+      "heads": [
+        {
+          "rev_id": "eeb872813a5e03f816b29a90fff6665a",
+          "size": 1,
+          "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        }
+      ]
+    },
+    {
+      "item_id": "943d6d789a99adad2d44d9e386052401",
+      "kind": "folder",
+      "path": [
+        "仕事"
+      ],
+      "conflict": false,
+      "heads": []
+    },
+    {
+      "item_id": "88c0a635a66f9b40a0a2b57c97b0e1a1",
+      "kind": "file",
+      "path": [
+        "仕事",
+        "メモ.md"
+      ],
+      "conflict": false,
+      "heads": [
+        {
+          "rev_id": "8563220b6847974199b7fee1aaa9d800",
+          "size": 38,
+          "sha256": "350380d3e1dc0ad2b70858cfa5c928cfaa4fa0ac13395a8891e80d87fe7b1daf"
+        }
+      ]
+    },
+    {
+      "item_id": "d8bc814ebfe51b538ca975d029c2908f",
+      "kind": "file",
+      "path": [
+        "仕事",
+        "分岐.md"
+      ],
+      "conflict": true,
+      "heads": [
+        {
+          "rev_id": "68d04718b9d89c28bcdf750fc02e6211",
+          "size": 16,
+          "sha256": "9eab15a387c068e7f0c8a2fa70bd0462ce44afd1537b8ebeeadfcc870e338472"
+        },
+        {
+          "rev_id": "ae377e2f3b85c95677dfad284577c6e5",
+          "size": 16,
+          "sha256": "8d3fec06984ec6bf93eddebdf83eb9489bbc023c61fd9a6f284b2e15fcfd3c25"
+        }
+      ]
+    },
+    {
+      "item_id": "740790bad2cff2eb68dacf220c66ddec",
+      "kind": "folder",
+      "path": [
+        "仕事",
+        "画像と資料"
+      ],
+      "conflict": false,
+      "heads": []
+    },
+    {
+      "item_id": "b3b9a7c249c927411a4424546ffde136",
+      "kind": "file",
+      "path": [
+        "仕事",
+        "画像と資料",
+        "pattern.bin"
+      ],
+      "conflict": false,
+      "heads": [
+        {
+          "rev_id": "da9d8585d4546d7a631eaf0f4390655f",
+          "size": 2500,
+          "sha256": "908527eba8f85ed345222aa2d108430e0329c140dfe29b9af713472a508b6b93"
+        }
+      ]
+    },
+    {
+      "item_id": "42d9fc6eb790809dfd2837adab8eab43",
+      "kind": "file",
+      "path": [
+        "仕事",
+        "画像と資料",
+        "点.png"
+      ],
+      "conflict": false,
+      "heads": [
+        {
+          "rev_id": "0be7d9c17b292908485c07b09ac1c899",
+          "size": 70,
+          "sha256": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0"
+        }
+      ]
+    },
+    {
+      "item_id": "c71628f8d4dc1bd357ae5586a1003be6",
+      "kind": "file",
+      "path": [
+        "空.txt"
+      ],
+      "conflict": false,
+      "heads": [
+        {
+          "rev_id": "08b66228ca3e560cca2e548c5017beeb",
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    }
+  ]
+}

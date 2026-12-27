@@ -1,0 +1,97 @@
+{
+  "format_version": 1,
+  "password": "kinko-interop-2026-テスト!",
+  "vault_id": "c4f279c5452f6196a6f9c6c9db0d91b5",
+  "epoch1_id": "89236d40cd937fadbbc1f8c62ea85974",
+  "latest_epoch_id": "503d15d282dfb3b6a32b8f16dda3727f",
+  "latest_epoch_no": 2,
+  "items": [
+    {
+      "item_id": "21d252ce72619faaa94ad4ca46da22f4",
+      "kind": "folder",
+      "path": "ドキュメント",
+      "deleted": false
+    },
+    {
+      "item_id": "671f0fa7718ce4f91c20ca0f6da40789",
+      "kind": "folder",
+      "path": "ドキュメント/設計",
+      "deleted": false
+    },
+    {
+      "item_id": "17f197750603ec56ebddea891b32b50d",
+      "kind": "folder",
+      "path": "assets",
+      "deleted": false
+    },
+    {
+      "item_id": "5ab65f8bdd1e5f5267fa58f6f41fc391",
+      "kind": "file",
+      "path": "ドキュメント/設計/仕様メモ.md",
+      "deleted": false,
+      "rev_id": "7c4a2d5917b49dee37248448359b053d",
+      "size": 94,
+      "sha256": "0f0d0f681f65d99514110fc19d0a996db2da53e4d186ec9e6704ce525f758e11"
+    },
+    {
+      "item_id": "96928cba00ce959b6e5b43e8ddbffa12",
+      "kind": "file",
+      "path": "ドキュメント/議事録・第1回.md",
+      "deleted": false,
+      "rev_id": "0934c75281c69460c3a584ff769e722a",
+      "size": 71,
+      "sha256": "1347ba62db15a54e3e05398e23bbc20bc93deec247411e94847af6718dfe6b63"
+    },
+    {
+      "item_id": "bb675a5e32f1adf43b3351692078b52f",
+      "kind": "file",
+      "path": "empty.txt",
+      "deleted": false,
+      "rev_id": "63b3fd38a6aba2b6cea38ad1283b35ee",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "item_id": "4659a545ea0b253deb307183af11b00a",
+      "kind": "file",
+      "path": "assets/multi-segment.bin",
+      "deleted": false,
+      "rev_id": "d2d833868a9f04284e93bbbd3f274985",
+      "segments_count": 3,
+      "size": 143417,
+      "sha256": "c0298d979f941d1733053c00abdf5f0fb3b57d77a732f2937f93ff6e00a22758"
+    },
+    {
+      "item_id": "bd0307f0129e8d0d8d59e3c5efa7ac9c",
+      "kind": "file",
+      "path": "conflict.md",
+      "deleted": false,
+      "branched": true,
+      "branches": [
+        {
+          "rev_id": "db723a8b38bed87305523a338b5f1d0c",
+          "is_representative": true,
+          "modified_at": 1770000009000,
+          "size": 56,
+          "sha256": "6595ddfa2dec8253f24bef8af13953d3fd0df96ec154067520b175ea6ccb97f7"
+        },
+        {
+          "rev_id": "c1a6869fa9113f29a2ee3287a2d9e310",
+          "is_representative": false,
+          "modified_at": 1770000008000,
+          "size": 35,
+          "sha256": "02926b0c9efd6d3e5c03cc47c187698972046994671f436cc00e6c8e083d0a10"
+        }
+      ]
+    },
+    {
+      "item_id": "4a721c322e9cdd6518c2baaac7c80cbd",
+      "kind": "file",
+      "path": "deleted-note.md",
+      "deleted": true,
+      "rev_id": "f5a47953999c02fc0730dd61b30c2682",
+      "size": null,
+      "sha256": null
+    }
+  ]
+}

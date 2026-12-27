@@ -1,0 +1,213 @@
+// プラグイン全体（main.ts・画面・Worker での 64 MiB の鍵導出）を、隔離したブラウザーで通しで試す。
+// 使い方: PLAYWRIGHT_BROWSERS_PATH=... node test/browser/run.mjs [webkit|chromium]
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import esbuild from 'esbuild';
+import * as pw from 'playwright-core';
+import { kdfWorker } from '../../esbuild.config.mjs';
+
+const built = await esbuild.build({
+  entryPoints: ['test/browser/page.ts'],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  platform: 'browser',
+  alias: { obsidian: './test/browser/obsidian-stub.ts' },
+  plugins: [kdfWorker],
+  logLevel: 'error',
+});
+const js = built.outputFiles[0].text;
+const server = http.createServer((q, r) => {
+  if (q.url === '/page.js') return r.setHeader('content-type', 'text/javascript').end(js);
+  if (q.url === '/styles.css') return r.setHeader('content-type', 'text/css').end(existsSync('styles.css') ? readFileSync('styles.css') : '');
+  r.setHeader('content-type', 'text/html; charset=utf-8').end('<!doctype html><link rel=stylesheet href=/styles.css><body><script src=/page.js></script>');
+});
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+const url = `http://localhost:${server.address().port}/`;
+let failed = 0;
+
+for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit']) {
+  const browser = await pw[name].launch();
+  const page = await browser.newPage();
+  const problems = [];
+  page.on('pageerror', (e) => problems.push('pageerror ' + e.message));
+  page.on('console', (m) => m.type() === 'error' && problems.push('console ' + m.text()));
+  const outside = [];
+  page.on('request', (r) => !r.url().startsWith(url) && !/^(blob|data):/.test(r.url()) && outside.push(r.url()));
+  const step = async (label, fn) => {
+    try {
+      const extra = await fn();
+      console.log(`ok   ${name}: ${label}${extra ? ` — ${extra}` : ''}`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${name}: ${label}\n     ${String(e.message).split('\n').slice(0, 12).join('\n     ')}`);
+    }
+  };
+  await page.goto(url);
+
+  await step('読み込みと、金庫の画面を開く', () =>
+    page.evaluate(async () => {
+      const app = (globalThis.app = new FakeApp());
+      const p = (globalThis.plugin = new KinkoPlugin(app));
+      p.data = { hideSeconds: 60 };
+      await p.onload();
+      await p.activate();
+      if (p.service.phase() !== 'absent') throw new Error(p.service.phase());
+    }));
+  await step('Worker で Argon2id 64 MiB を計算して作成する', async () => {
+    const r = await page.evaluate(async () => {
+      const made = [];
+      const W = Worker;
+      globalThis.Worker = class extends W {
+        constructor(...a) {
+          super(...a);
+          made.push(this);
+        }
+      };
+      const t = performance.now();
+      await plugin.service.create('correct horse battery staple');
+      const ms = Math.round(performance.now() - t);
+      globalThis.Worker = W;
+      return { ms, workers: made.length, onPage: !!globalThis.kinkoKdf };
+    });
+    assert.deepEqual([r.workers, r.onPage], [1, false]);
+    return `${r.ms} ms`;
+  });
+  await step('保存・ロック・解除・読み直し', () =>
+    page.evaluate(async () => {
+      const s = plugin.service;
+      globalThis.dir = await s.createFolder(null, 'PLAINNAME');
+      globalThis.id = await s.createFile(dir, 'PLAINNOTE.md', null, new TextEncoder().encode('PLAINBODY'));
+      globalThis.big = await s.createFile(null, 'big.bin', null, new Uint8Array(9_000_000).fill(5));
+      if (!(await plugin.lock())) throw new Error('ロックできない');
+      await s.unlock('correct horse battery staple');
+      if ((await s.readText(id)) !== 'PLAINBODY') throw new Error('内容が違う');
+      const b = await s.read(big);
+      if (b.length !== 9_000_000 || b.some((x) => x !== 5)) throw new Error('大きなファイルが違う');
+      if (![...app.adapter.files.keys()].every((k) => k.startsWith('Kinko/'))) throw new Error('金庫の外に書いた');
+      const everything = [...app.adapter.files].map(([k, v]) => k + new TextDecoder('latin1').decode(v)).join() + [...app.store].join() + JSON.stringify(plugin.data);
+      if (everything.includes('PLAIN')) throw new Error('平文が残った');
+    }));
+  await step('Worker を作れない環境でも、同じ鍵になる', () =>
+    page.evaluate(async () => {
+      await plugin.lock();
+      const W = Worker;
+      globalThis.Worker = class {
+        constructor() {
+          throw new Error('CSP');
+        }
+      };
+      try {
+        await plugin.service.unlock('correct horse battery staple');
+      } finally {
+        globalThis.Worker = W;
+      }
+      if (!globalThis.kinkoKdf) throw new Error('代わりの経路を通っていない');
+    }));
+  await step('画面を離れると覆い、設定時間を過ぎて戻るとロックする', () =>
+    page.evaluate(async () => {
+      let hidden = false;
+      Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
+      const fire = (h) => ((hidden = h), document.dispatchEvent(new Event('visibilitychange')));
+      const calls = [];
+      const ui = app.leaves[0].view.ui;
+      const cover = ui.cover.bind(ui);
+      ui.cover = (on) => (calls.push([on, plugin.service.phase()].join()), cover(on));
+      fire(true);
+      fire(false);
+      await new Promise((r) => setTimeout(r, 50));
+      if (plugin.service.phase() !== 'unlocked') throw new Error('すぐ戻ったのにロックした');
+      const now = Date.now;
+      fire(true);
+      Date.now = () => now() + 61_000;
+      fire(false);
+      await new Promise((r) => setTimeout(r, 100));
+      Date.now = now;
+      const want = 'true,unlocked|false,unlocked|true,unlocked|false,locked';
+      if (calls.join('|') !== want) throw new Error(calls.join('|'));
+      if (/PLAIN/.test(document.documentElement.outerHTML)) throw new Error('DOM に平文が残った');
+    }));
+  await step('保存できない時は、ロックを中止して知らせる', () =>
+    page.evaluate(async () => {
+      await plugin.service.unlock('correct horse battery staple');
+      const ui = app.leaves[0].view.ui;
+      const flush = ui.flush;
+      ui.flush = async () => {
+        throw new Error('ENOSPC');
+      };
+      const ok = await plugin.lock();
+      ui.flush = flush;
+      if (ok || plugin.service.phase() !== 'unlocked' || !notices.at(-1)?.includes('中止')) throw new Error('中止していない');
+    }));
+  await step('同期で届いたファイルを、操作なしで一覧に出す', () =>
+    page.evaluate(async () => {
+      const other = new FakeApp();
+      other.adapter.files = new Map(app.adapter.files);
+      other.adapter.dirs = new Set(app.adapter.dirs);
+      const p = new KinkoPlugin(other);
+      await p.onload();
+      await p.service.unlock('correct horse battery staple');
+      await p.service.createFile(null, 'から届いた.md', null, new Uint8Array([65]));
+      for (const d of other.adapter.dirs) app.adapter.dirs.add(d);
+      for (const [k, v] of other.adapter.files)
+        if (!app.adapter.files.has(k)) {
+          app.adapter.files.set(k, v);
+          app.vault.trigger('create', { path: k });
+        }
+      p.onunload();
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!plugin.service.items().some((i) => i.name === 'から届いた.md')) throw new Error('出てこない');
+      if (plugin.service.warnings().length) throw new Error(JSON.stringify(plugin.service.warnings()));
+    }));
+  await step('画面で編集して保存し、同期の新しい版は自動で読み直し、分岐では自分の文を保つ', async () => {
+    const editor = page.locator('.cm-content');
+    const shown = (text) => page.waitForFunction((t) => document.querySelector('.cm-content')?.textContent.includes(t), text, { timeout: 5000 });
+    await page.evaluate(() => app.leaves[0].view.ui.open(id));
+    await shown('PLAINBODY');
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' 編集1');
+    await page.keyboard.press('Control+s');
+    await page.waitForFunction(() => document.querySelector('.kinko-save-status')?.dataset.status === 'saved');
+    const put = (from, text) =>
+      page.evaluate(async ([f, t]) => {
+        globalThis.older = plugin.service.item(id).revId;
+        await plugin.service.write(id, f ?? older, new TextEncoder().encode(t));
+      }, [from, text]);
+    const before = await page.evaluate(() => plugin.service.item(id).revId);
+    await put(null, 'PLAIN 別端末の新しい版');
+    await shown('別端末の新しい版');
+    await put(before, 'PLAIN 枝分かれした版');
+    await page.waitForTimeout(300);
+    const text = await editor.textContent();
+    assert.ok(text.includes('別端末の新しい版') && !text.includes('枝分かれ'), text);
+    assert.equal(await page.evaluate(() => plugin.service.item(id).conflict), true);
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' 編集2');
+    await page.click('.kinko-btn-lock');
+    await page.waitForFunction(() => plugin.service.phase() === 'locked');
+    assert.ok(!/PLAIN/.test(await page.content()), 'DOM に平文が残った');
+    await page.fill('#kinko-unlock-pw', 'correct horse battery staple');
+    await page.click('button[type=submit]');
+    await page.waitForFunction(() => plugin.service.phase() === 'unlocked');
+    const heads = await page.evaluate(() => Promise.all(plugin.service.revisions(id).filter((r) => r.head).map((r) => plugin.service.readText(id, r.revId))));
+    assert.deepEqual(heads.sort(), ['PLAIN 別端末の新しい版 編集2', 'PLAIN 枝分かれした版'].sort());
+    assert.ok(await page.evaluate(() => !notices.some((n) => n.includes('PLAIN'))), '通知に名前が出た');
+  });
+  await step('終了すると、鍵と画面を捨てる', () =>
+    page.evaluate(async () => {
+      plugin.onunload();
+      if (plugin.service.phase() !== 'locked') throw new Error('開いたまま');
+      if (/PLAIN/.test(document.documentElement.outerHTML)) throw new Error('DOM に平文が残った');
+    }));
+  await step('エラーの記録と、外への通信が無い', () => {
+    assert.deepEqual(problems, []);
+    assert.deepEqual(outside, []);
+  });
+  await browser.close();
+}
+server.close();
+console.log(failed ? `失敗 ${failed}` : '全部合格');
+process.exit(failed ? 1 : 0);
