@@ -54,6 +54,9 @@ export async function startHarnessServer(port = Number(process.env.PORT || 4173)
   const routes = new Map([
     ['/', path.join(__dirname, 'index.html')],
     ['/index.html', path.join(__dirname, 'index.html')],
+    ['/phone.html', path.join(__dirname, 'phone.html')],
+    ['/theme.css', path.join(__dirname, 'theme.css')],
+    ['/obsidian-frame.css', path.join(__dirname, 'obsidian-frame.css')],
     ['/harness.js', BUNDLE_PATH],
     ['/styles.css', path.join(ROOT, 'styles.css')],
     ['/pdfjs/pdf.mjs', path.join(ROOT, 'node_modules/pdfjs-dist/build/pdf.mjs')],

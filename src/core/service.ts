@@ -51,6 +51,7 @@ import {
   type Revision,
   type VersionVector,
 } from './revisions.ts';
+import { SearchIndex, parseQuery } from './search.ts';
 import { writeNew, type LocalData, type LocalState, type Storage } from './storage.ts';
 
 export interface ServiceOptions {
@@ -197,6 +198,8 @@ interface Session {
   link: LinkPayload | null;
   readOnly: boolean;
   urls: Set<string>;
+  /** 平文の索引。メモリにだけ置き、ロックで捨てる */
+  index: SearchIndex;
 }
 
 export async function createKinkoService(opts: ServiceOptions): Promise<KinkoCore> {
@@ -365,7 +368,7 @@ class Service implements KinkoCore {
   }
 
   private async start(keys: EpochKeys, readOnly: boolean): Promise<void> {
-    const s: Session = { alive: true, epoch: new Epoch(keys), link: null, readOnly, urls: new Set() };
+    const s: Session = { alive: true, epoch: new Epoch(keys), link: null, readOnly, urls: new Set(), index: new SearchIndex() };
     const old = this.o.local.load();
     this.localData =
       old && old.vaultId === keys.vaultId ? old : { deviceId: toHex(randomBytes(8)), vaultId: keys.vaultId, epochNo: keys.epochNo, seen: {} };
@@ -400,6 +403,7 @@ class Service implements KinkoCore {
     this.warningList = [];
     for (const u of s.urls) URL.revokeObjectURL(u);
     s.urls.clear();
+    s.index.drop();
     s.epoch.revs.clear();
     s.epoch.byItem.clear();
     s.link = null;
@@ -620,31 +624,34 @@ class Service implements KinkoCore {
     };
   }
 
-  async search(query: string, signal?: AbortSignal): Promise<SearchHit[]> {
+  async search(query: string, signal?: AbortSignal, onPartial?: (hits: SearchHit[], left: number) => void): Promise<SearchHit[]> {
     const s = this.need();
-    const fold = (t: string): string => t.normalize('NFKC').toLowerCase();
-    const q = fold(query.trim());
-    if (!q) return [];
-    const hits: SearchHit[] = [];
-    const files: ItemInfo[] = [];
-    for (const i of this.all().values()) {
-      if (fold(i.name).includes(q)) hits.push({ itemId: i.id, excerpt: null });
-      else if (i.kind === 'file' && isText(i.mime) && i.size <= 2_000_000) files.push(i);
-    }
-    await pool(files, 8, async (i) => {
-      if (signal?.aborted) return;
+    const terms = parseQuery(query);
+    if (!terms.length) return [];
+    const { index } = s;
+    index.sync(this.all());
+    const unread = [...this.all().values()].filter(
+      (i) => i.kind === 'file' && isText(i.mime) && i.size <= 2_000_000 && !index.hasBody(i.id) && s.epoch.available(this.revision(s, i.id, i.revId).content),
+    );
+    if (unread.length) {
+      // 本文は、最初に探した時に読んで覚える。読み終わるまでは、分かった分から返す
+      let left = unread.length;
+      let shown = Date.now();
+      onPartial?.(index.find(terms), left);
+      await pool(unread, 8, async (i) => {
+        if (signal?.aborted || !s.alive) return;
+        const text = await this.readText(i.id, i.revId).catch((e: unknown) => (e instanceof KinkoError && e.code === 'invalid' ? '' : null));
+        if (!s.alive) return;
+        if (text !== null) index.setBody(i.id, i.revId, text);
+        left--;
+        if (signal?.aborted || !left || Date.now() - shown < 400) return;
+        shown = Date.now();
+        onPartial?.(index.find(terms), left);
+      });
       this.check(s);
-      const text = await this.readText(i.id).catch(() => '');
-      for (const line of text.split('\n')) {
-        const at = fold(line).indexOf(q);
-        if (at < 0) continue;
-        const from = Math.max(0, at - 30);
-        hits.push({ itemId: i.id, excerpt: (from ? '…' : '') + line.slice(from, at + q.length + 60).trim() });
-        break;
-      }
-    });
-    this.check(s);
-    return signal?.aborted ? [] : hits;
+      index.sync(this.all());
+    }
+    return signal?.aborted ? [] : index.find(terms);
   }
 
   // ---- 書く ----

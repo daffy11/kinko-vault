@@ -456,6 +456,54 @@ async function runFunctionalAndSecurityTests(browser, baseUrl) {
     });
     console.log('[OK] 15. iPhone (copySecret=0) 時の手動消去案内を確認');
 
+    // スマホの検索: 名前・フォルダー・本文、抜粋、確定でキーボードを閉じる、フォルダーの結果から一覧へ戻る
+    const names = () => page.locator('.kinko-tree-row .kinko-tree-name').allTextContents();
+    const search = async (q) => {
+      await page.fill('.kinko-search-input', q);
+      await page.waitForFunction(() => /^\d+ 件$/.test(document.querySelector('.kinko-search-status')?.textContent ?? ''), null, { timeout: 5000 });
+      await page.waitForTimeout(300);
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('.kinko-back-btn');
+    await search('銀行　ろぐいん');
+    assert.deepEqual(await names(), ['アカウントと秘密メモ.md']);
+    assert.equal(await page.textContent('.kinko-tree-excerpt'), '銀行ログインID: ••••••', '秘密欄の値が、検索結果に出た');
+    assert.equal(await page.isVisible('.kinko-sidebar-actions'), false, '探している間は、結果に場所を譲る');
+    await page.press('.kinko-search-input', 'Enter');
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('.kinko-search-input')), false, '確定してもキーボードが閉じない');
+    await page.focus('.kinko-search-input');
+    await page.evaluate(() => {
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      Object.defineProperty(enter, 'keyCode', { value: 229 });
+      document.querySelector('.kinko-search-input').dispatchEvent(enter);
+    });
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('.kinko-search-input')), true, '変換の確定で、キーボードが閉じた');
+    await page.setViewportSize({ width: 390, height: 300 });
+    await search('m');
+    await page.evaluate(() => (document.querySelector('.kinko-sidebar-inner').scrollTop = 200));
+    await search('契約');
+    assert.equal(await page.evaluate(() => document.querySelector('.kinko-sidebar-inner').scrollTop), 0, '語を変えても、前の位置が残った');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.deepEqual(await names(), ['契約', '賃貸契約書サンプル.pdf']);
+    await page.click('.kinko-tree-row[data-kind="folder"] .kinko-tree-main');
+    assert.equal(await page.inputValue('.kinko-search-input'), '');
+    assert.ok((await names()).includes('賃貸契約書サンプル.pdf'), 'フォルダーの場所が開いていない');
+    assert.equal(await page.isVisible('.kinko-search-status'), false);
+    // 一覧を下へ送ってから項目を開き、戻っても同じ位置
+    await page.setViewportSize({ width: 390, height: 460 });
+    const top = () => page.evaluate(() => document.querySelector('.kinko-sidebar-inner').scrollTop);
+    const pressed = await page.evaluate(() => {
+      const box = document.querySelector('.kinko-sidebar-inner');
+      box.scrollTop = 220;
+      [...document.querySelectorAll('.kinko-tree-row')].find((r) => r.textContent.includes('音声メモ.wav')).querySelector('.kinko-tree-main').click();
+      return box.scrollTop;
+    });
+    assert.equal(pressed, 220, '押しただけで一覧が動いた');
+    await page.waitForSelector('.kinko-audio-player');
+    await page.click('.kinko-back-btn');
+    assert.equal(await top(), 220, '一覧の位置が戻らない');
+    console.log('[OK] 16. スマホの検索・秘密欄の伏せ字・フォルダーへの移動・一覧の位置の保持を確認');
+
     // console / 外部通信 / ページエラー検査
     assert.equal(externalRequests.length, 0, `外部通信あり: ${externalRequests.join(', ')}`);
     assert.equal(pageErrors.length, 0, `ページエラーあり: ${pageErrors.join(' | ')}`);
@@ -463,7 +511,7 @@ async function runFunctionalAndSecurityTests(browser, baseUrl) {
       assert.ok(!logLine.includes(secretText), 'console に平文が出力された');
       assert.ok(!logLine.includes(testPw), 'console にパスワードが出力された');
     }
-    console.log('[OK] 16. console 平文ゼロ・ページエラーゼロ・外部通信ゼロを確認');
+    console.log('[OK] 17. console 平文ゼロ・ページエラーゼロ・外部通信ゼロを確認');
   } finally {
     await context.close();
   }
@@ -475,8 +523,8 @@ async function captureAllVisualShots(browser, baseUrl) {
   const shotFiles = [];
   const allLayoutIssues = [];
 
-  for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
+  await Promise.all(
+    VIEWPORTS.flatMap((vp) => THEMES.map((theme) => [vp, theme])).map(async ([vp, theme]) => {
       const tag = `${theme}_${vp.name}`;
       const context = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
@@ -591,8 +639,8 @@ async function captureAllVisualShots(browser, baseUrl) {
       } finally {
         await context.close();
       }
-    }
-  }
+    }),
+  );
 
   console.log(`撮影完了: ${shotFiles.length} 枚 (${SHOTS_DIR})`);
   if (allLayoutIssues.length > 0) {
@@ -608,10 +656,12 @@ const server = await startHarnessServer(0);
 let browser;
 try {
   browser = await webkit.launch({ headless: true });
-  await runFunctionalAndSecurityTests(browser, server.baseUrl);
-  const { allLayoutIssues } = await captureAllVisualShots(browser, server.baseUrl);
-  if (allLayoutIssues.length > 0) {
-    process.exitCode = 1;
+  // 引数に 操作 か 撮影 を渡すと、片方だけ動かす
+  const only = process.argv[2];
+  if (only !== '撮影') await runFunctionalAndSecurityTests(browser, server.baseUrl);
+  if (only !== '操作') {
+    const { allLayoutIssues } = await captureAllVisualShots(browser, server.baseUrl);
+    if (allLayoutIssues.length > 0) process.exitCode = 1;
   }
 } finally {
   if (browser) await browser.close();

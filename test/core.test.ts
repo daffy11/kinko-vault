@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { KinkoError, encodeText, openKeyFile, parseContainer, type Kdf, type KdfParams } from '../src/core/crypto.ts';
 import { sodiumKdf } from '../src/core/kdf.ts';
 import { merge3 } from '../src/core/revisions.ts';
+import type { SearchIndex } from '../src/core/search.ts';
 import { createKinkoService, type KinkoCore } from '../src/core/service.ts';
 import { MemoryLocalState, MemoryStorage } from '../src/core/storage.ts';
 
@@ -457,13 +458,131 @@ test('整理: 最新・分岐・期間内の版と、共有された内容を消
   assert.equal((await b.svc.proposeMerge(id)).clean, false);
 });
 
-test('探す: 名前と本文、全角半角・大文字小文字を区別しない', async () => {
+test('探す: 名前・フォルダー・本文を、表記の揺れを無くして、空白区切りの全部の語で', async () => {
   const a = await device();
   await a.svc.create(PW);
-  const n = await a.svc.createFile(null, 'GitHub.md', null, encodeText('一行目\nトークン ＡＢＣ123'));
-  assert.deepEqual(await a.svc.search('github'), [{ itemId: n, excerpt: null }]);
-  assert.deepEqual(await a.svc.search('abc'), [{ itemId: n, excerpt: 'トークン ＡＢＣ123' }]);
-  assert.deepEqual(await a.svc.search('無い'), []);
+  const work = await a.svc.createFolder(null, '証明書・資料');
+  const sub = await a.svc.createFolder(work, '契約');
+  const add = (parent: string | null, name: string, body: string): Promise<string> => a.svc.createFile(parent, name, null, encodeText(body));
+  const git = await add(null, 'GitHub.md', '一行目\nトークン ＡＢＣ123');
+  const rent = await add(sub, '賃貸の更新.md', '管理会社へ連絡\n更新料は ﾊﾟｽﾎﾟｰﾄ と同じ封筒');
+  const bank = await add(work, '銀行口座.md', '支店名とカード');
+  const find = async (q: string): Promise<string[]> => (await a.svc.search(q)).map((h) => h.itemId);
+
+  assert.deepEqual(await a.svc.search('github'), [{ itemId: git, path: '', excerpt: null, fuzzy: false }]);
+  assert.deepEqual(await a.svc.search('abc'), [{ itemId: git, path: '', excerpt: 'トークン ＡＢＣ123', fuzzy: false }]);
+  assert.deepEqual(await a.svc.search('ＧＩＴ'), [{ itemId: git, path: '', excerpt: null, fuzzy: false }]);
+  assert.deepEqual(await a.svc.search('パスポート'), [{ itemId: rent, path: '証明書・資料/契約', excerpt: '更新料は ﾊﾟｽﾎﾟｰﾄ と同じ封筒', fuzzy: false }]);
+  assert.deepEqual(await find('ぱすぽーと'), [rent], 'ひらがなでも、カタカナに当たる');
+  assert.deepEqual(await find('契約'), [sub, rent], 'フォルダーの名前と、その中の物');
+  assert.deepEqual(await find('更新　封筒'), [rent], '全角の空白でも区切る。名前と本文に分かれていてもよい');
+  assert.deepEqual(await find('契約 賃貸 管理会社'), [rent]);
+  assert.deepEqual(await find('賃貸 GitHub'), [], '1 つでも無ければ出さない');
+  assert.deepEqual(await find('無い'), []);
+  assert.deepEqual(await find('  　 '), []);
+
+  assert.deepEqual(await a.svc.search('銀座'), [{ itemId: bank, path: '証明書・資料', excerpt: null, fuzzy: true }], '飛び飛びの一致');
+  for (const typo of ['githb', 'gitthub', 'gothub', 'gihtub']) assert.deepEqual(await find(typo), [git], typo);
+  assert.deepEqual(await find('支店めい'), []);
+  assert.deepEqual(await find('124'), [], '数字は 1 文字違えば別の物');
+});
+
+test('探す: 近い順に並べる', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const dir = await a.svc.createFolder(null, '保険証 控え');
+  const add = (parent: string | null, name: string, body = ''): Promise<string> => a.svc.createFile(parent, name, null, encodeText(body));
+  const loose = await add(null, '保管した危険物の証書.md');
+  const body = await add(null, 'メモ.md', '引き出しに保険証がある');
+  const inPath = await add(dir, '写し.md');
+  const middle = await add(null, '健康保険証.md');
+  const word = await add(null, '父 保険証.md');
+  const head = await add(null, '保険証の番号.md');
+  const same = await add(null, '保険証.md');
+  assert.deepEqual((await a.svc.search('保険証')).map((h) => h.itemId), [same, dir, head, word, middle, inPath, body, loose]);
+  assert.deepEqual((await a.svc.search('保険証')).filter((h) => h.fuzzy).map((h) => h.itemId), [loose], '補った一致は、必ず後ろ');
+  assert.deepEqual((await a.svc.search('ほけんしょう')).map((h) => h.itemId), [], '読みがなは補わない');
+});
+
+test('探す: 変更・名前の変更・移動・削除・同期が、次の検索にそのまま出る', async () => {
+  const [a, b] = await pair();
+  const dir = await a.svc.createFolder(null, '旅行');
+  const id = await a.svc.createFile(null, 'メモ.md', null, encodeText('りんご'));
+  const find = async (q: string): Promise<string[]> => (await a.svc.search(q)).map((h) => h.itemId);
+  assert.deepEqual(await find('りんご'), [id]);
+  await a.svc.write(id, a.svc.item(id)!.revId, encodeText('みかん'));
+  assert.deepEqual([await find('りんご'), await find('みかん')], [[], [id]]);
+  await a.svc.rename(id, '果物.md');
+  await a.svc.move(id, dir);
+  assert.deepEqual([await find('メモ'), await find('旅行 果物 みかん')], [[], [id]]);
+  await a.svc.rename(dir, '出張');
+  assert.deepEqual([await find('旅行'), await find('出張 果物')], [[], [id]], '親の名前の変更');
+  await sync(a, b);
+  await b.svc.write(id, b.svc.item(id)!.revId, encodeText('ぶどう'));
+  await sync(a, b);
+  assert.deepEqual([await find('みかん'), await find('ぶどう')], [[], [id]], '同期で届いた版');
+  await a.svc.remove(id);
+  assert.deepEqual(await find('ぶどう'), []);
+});
+
+test('探す: 秘密欄の値を、抜粋に出さない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  await a.svc.createFile(null, 'x.md', null, encodeText('```js\nlet a = 1;\n```\n```secret\n銀行 PIN: hunter2-value\nhunter2-only\n```\n外の hunter3'));
+  const line = async (q: string): Promise<string | null | undefined> => (await a.svc.search(q))[0]?.excerpt;
+  assert.equal(await line('銀行'), '銀行 PIN: ••••••');
+  assert.equal(await line('hunter2-value'), '銀行 PIN: ••••••');
+  assert.equal(await line('hunter2-only'), '（秘密欄の中）');
+  assert.equal(await line('hunter3'), '外の hunter3');
+  assert.equal(await line('let'), 'let a = 1;');
+});
+
+test('探す: 途中の結果を先に返し、中止でき、本文は 1 度しか読まない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const named = await a.svc.createFile(null, 'りんご.md', null, encodeText('x'));
+  const ids = [];
+  for (let i = 0; i < 20; i++) ids.push(await a.svc.createFile(null, `n${i}.md`, null, encodeText(`本文にりんご ${i}`)));
+  let reads = 0;
+  const read = a.storage.read.bind(a.storage);
+  a.storage.read = (p) => (reads++, read(p));
+  const stop = new AbortController();
+  const first = a.svc.search('りんご', stop.signal, (hits, left) => {
+    assert.deepEqual([hits.map((h) => h.itemId), left], [[named], 21]);
+    stop.abort();
+  });
+  assert.deepEqual(await first, []);
+  assert.ok(reads <= 8, `中止した後も読み続けた: ${reads}`);
+  assert.equal((await a.svc.search('りんご')).length, 21);
+  assert.equal(reads, 21);
+  let partial = 0;
+  assert.equal((await a.svc.search('りんご', undefined, () => partial++)).length, 21);
+  assert.deepEqual([reads, partial], [21, 0]);
+});
+
+test('探す: 索引はディスクに書かれず、ロックで同時に捨てる', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  await a.svc.createFile(null, 'SECRETNAME.md', null, encodeText('SECRETBODY'));
+  const files = [...a.storage.files.keys()].join();
+  const local = JSON.stringify(a.local.load());
+  assert.equal((await a.svc.search('secretbody')).length, 1);
+  assert.equal([...a.storage.files.keys()].join(), files, '検索でファイルが増えた');
+  assert.equal(JSON.stringify(a.local.load()), local, '検索で端末の記録が変わった');
+  const { index } = (a.svc as unknown as { s: { index: SearchIndex } }).s;
+  assert.ok(JSON.stringify([...(index as unknown as { docs: Map<string, unknown> }).docs]).includes('secretbody'));
+
+  // 本文を読んでいる途中でロックしても、後から入らない
+  await a.svc.createFile(null, 'late.md', null, encodeText('LATEBODY'));
+  const running = a.svc.search('latebody');
+  a.svc.lock();
+  assert.equal((index as unknown as { docs: Map<string, unknown> }).docs.size, 0, 'ロックした時点で空になっていない');
+  await assert.rejects(running, code('locked'));
+  assert.equal((index as unknown as { docs: Map<string, unknown> }).docs.size, 0);
+  assert.deepEqual(index.find(['late']), []);
+  await assert.rejects(a.svc.search('secretbody'), code('locked'));
+  await a.svc.unlock(PW);
+  assert.equal((await a.svc.search('latebody')).length, 1);
 });
 
 test('別の金庫がある所には作らない', async () => {

@@ -36,6 +36,13 @@ export default class KinkoPlugin extends Plugin {
     this.registerDomEvent(document, 'visibilitychange', () => (document.hidden ? this.onHide() : this.onShow()));
     this.registerInterval(window.setInterval(() => this.checkTimers(), 5000));
 
+    // ファイル一覧の長押し（右クリック）と、ノートの「︙」から開く。選んだファイルには触れない
+    this.registerEvent(
+      this.app.workspace.on('file-menu', (menu) => {
+        menu.addItem((i) => i.setTitle('金庫を開く').setIcon('vault').onClick(() => void this.activate()));
+      }),
+    );
+
     // 同期で届いたファイルを拾う（iPhone では通知が来ないので、戻った時にも読み直す）
     const touched = (path: string): void => {
       if (path.startsWith(this.settings.folder + '/')) this.refreshSoon();

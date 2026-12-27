@@ -682,6 +682,21 @@ export function createKinkoApp(
     }
   }
 
+  // スマホのキーボードが出ると、画面全体が低くなる。入力中の欄と、その送信ボタンを見える所へ送る
+  let lastHeight = 0;
+  const resizeWatch = new ResizeObserver(() => {
+    const height = rootEl.clientHeight;
+    const shrunk = height < lastHeight;
+    lastHeight = height;
+    const active = rootEl.ownerDocument.activeElement;
+    if (!shrunk || !active || !rootEl.contains(active)) return;
+    if (active.matches('input, textarea, select')) {
+      active.closest('form, .kinko-modal')?.querySelector('button[type="submit"], .kinko-modal-footer')?.scrollIntoView({ block: 'nearest' });
+      active.scrollIntoView({ block: 'nearest' });
+    } else activeNote?.keepCursorVisible();
+  });
+  resizeWatch.observe(rootEl);
+
   const unsubscribe = service.on(handleVaultEvent);
   renderPhase(currentPhase);
 
@@ -701,6 +716,7 @@ export function createKinkoApp(
     },
     destroy() {
       destroyed = true;
+      resizeWatch.disconnect();
       unsubscribe();
       wipeUnlockedSync();
       clearEl(rootContainer);

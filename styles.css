@@ -1,4 +1,13 @@
-/* Kinko Vault — すべての規則を .kinko- で始まるクラスに閉じる */
+/* Kinko Vault — すべての規則を .kinko- で始まるクラスに閉じる。
+   Obsidian 本体の button:not(.clickable-icon) や input[type=…] に負けないよう、.kinko-root を必ず前に付ける */
+
+/* スマホでは、Obsidian の表示枠の余白とスクロールをやめ、金庫の画面だけで持つ。
+   上のヘッダーとキーボードの分は本体が枠を縮め、下のバーの分は --view-bottom-spacing で知らせる。
+   ここで env(safe-area-inset-*) を足すと二重になり、その分だけ狭くなる */
+.is-mobile .workspace-leaf-content .view-content.kinko-host {
+  padding: 0 var(--safe-area-inset-right, 0px) 0 0;
+  overflow: hidden;
+}
 
 .kinko-root {
   --kinko-bg: var(--background-primary, #ffffff);
@@ -22,6 +31,8 @@
   --kinko-font-ui: var(--font-interface, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Segoe UI", sans-serif);
   --kinko-font-text: var(--font-text, var(--kinko-font-ui));
   --kinko-font-mono: var(--font-monospace, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  /* 下のバーに隠れる高さ。単位の無い 0 のことがあるので、calc() に入れず、そのまま使う */
+  --kinko-bottom: 0px;
 
   position: relative;
   display: flex;
@@ -40,6 +51,21 @@
   container-name: kinko;
 }
 
+.kinko-root.kinko-is-mobile {
+  --kinko-bottom: var(--view-bottom-spacing, var(--safe-area-inset-bottom, 0px));
+}
+
+/* Obsidian 本体が全部の button に付ける、高さの固定・中央寄せ・影・折り返しの禁止を外す（2 行ある行が潰れる） */
+div.kinko-root button {
+  height: auto;
+  margin: 0;
+  align-items: normal;
+  justify-content: normal;
+  box-shadow: none;
+  font-weight: inherit;
+  white-space: normal;
+}
+
 .kinko-root *,
 .kinko-root *::before,
 .kinko-root *::after {
@@ -55,7 +81,7 @@
   display: none !important;
 }
 
-.kinko-content-host {
+.kinko-root .kinko-content-host {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -64,7 +90,7 @@
   overflow: hidden;
 }
 
-.kinko-sr-only {
+.kinko-root .kinko-sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -76,7 +102,7 @@
   border: 0;
 }
 
-.kinko-truncate {
+.kinko-root .kinko-truncate {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -84,7 +110,7 @@
 }
 
 /* 覆い (cover) */
-.kinko-cover {
+.kinko-root .kinko-cover {
   position: absolute;
   inset: 0;
   z-index: 9999;
@@ -95,11 +121,11 @@
   padding: 24px;
 }
 
-.kinko-cover[hidden] {
+.kinko-root .kinko-cover[hidden] {
   display: none;
 }
 
-.kinko-cover-inner {
+.kinko-root .kinko-cover-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -107,7 +133,7 @@
   color: var(--kinko-muted);
 }
 
-.kinko-cover-ico {
+.kinko-root .kinko-cover-ico {
   width: 48px;
   height: 48px;
   display: inline-flex;
@@ -119,14 +145,14 @@
   color: var(--kinko-accent);
 }
 
-.kinko-cover-title {
+.kinko-root .kinko-cover-title {
   font-size: 15px;
   font-weight: 600;
   color: var(--kinko-text);
 }
 
 /* 共通アイコン・ボタン・入力 */
-.kinko-ico {
+.kinko-root .kinko-ico {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -135,29 +161,29 @@
   flex: 0 0 auto;
 }
 
-.kinko-ico svg,
-.kinko-icon-btn svg,
-.kinko-mini-icon-btn svg,
-.kinko-search-ico svg,
-.kinko-tree-chev svg,
-.kinko-auth-emblem svg,
-.kinko-empty-ico svg,
-.kinko-generic-ico svg,
-.kinko-cover-ico svg {
+.kinko-root .kinko-ico svg,
+.kinko-root .kinko-icon-btn svg,
+.kinko-root .kinko-mini-icon-btn svg,
+.kinko-root .kinko-search-ico svg,
+.kinko-root .kinko-tree-chev svg,
+.kinko-root .kinko-auth-emblem svg,
+.kinko-root .kinko-empty-ico svg,
+.kinko-root .kinko-generic-ico svg,
+.kinko-root .kinko-cover-ico svg {
   width: 16px;
   height: 16px;
   display: block;
 }
 
-.kinko-auth-emblem svg,
-.kinko-empty-ico svg,
-.kinko-generic-ico svg,
-.kinko-cover-ico svg {
+.kinko-root .kinko-auth-emblem svg,
+.kinko-root .kinko-empty-ico svg,
+.kinko-root .kinko-generic-ico svg,
+.kinko-root .kinko-cover-ico svg {
   width: 24px;
   height: 24px;
 }
 
-.kinko-btn {
+.kinko-root .kinko-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -178,59 +204,59 @@
   transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 
-.kinko-btn:hover:not(:disabled) {
+.kinko-root .kinko-btn:hover:not(:disabled) {
   background: var(--interactive-hover, var(--kinko-hover));
 }
 
-.kinko-btn:disabled {
+.kinko-root .kinko-btn:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
 
-.kinko-btn-sm {
+.kinko-root .kinko-btn-sm {
   min-height: 32px;
   padding: 0 10px;
   font-size: 12.5px;
 }
 
-.kinko-btn-block {
+.kinko-root .kinko-btn-block {
   width: 100%;
   min-height: 44px;
   font-size: 14px;
 }
 
-.kinko-btn-primary {
+.kinko-root .kinko-btn-primary {
   background: var(--kinko-accent);
   border-color: transparent;
   color: var(--kinko-on-accent);
 }
 
-.kinko-btn-primary:hover:not(:disabled) {
+.kinko-root .kinko-btn-primary:hover:not(:disabled) {
   background: var(--kinko-accent-hover);
 }
 
-.kinko-btn-danger {
+.kinko-root .kinko-btn-danger {
   background: color-mix(in srgb, var(--kinko-danger) 12%, transparent);
   border-color: color-mix(in srgb, var(--kinko-danger) 40%, transparent);
   color: var(--kinko-danger);
 }
 
-.kinko-btn-danger:hover:not(:disabled) {
+.kinko-root .kinko-btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--kinko-danger) 20%, transparent);
 }
 
-.kinko-btn-lock {
+.kinko-root .kinko-btn-lock {
   background: color-mix(in srgb, var(--kinko-accent) 12%, var(--kinko-bg-sub));
   border-color: color-mix(in srgb, var(--kinko-accent) 32%, var(--kinko-border));
   color: var(--kinko-text);
   font-weight: 600;
 }
 
-.kinko-btn-lock:hover:not(:disabled) {
+.kinko-root .kinko-btn-lock:hover:not(:disabled) {
   background: color-mix(in srgb, var(--kinko-accent) 20%, var(--kinko-bg-sub));
 }
 
-.kinko-icon-btn {
+.kinko-root .kinko-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -245,17 +271,17 @@
   flex-shrink: 0;
 }
 
-.kinko-icon-btn:hover:not(:disabled) {
+.kinko-root .kinko-icon-btn:hover:not(:disabled) {
   background: var(--kinko-hover);
   color: var(--kinko-text);
 }
 
-.kinko-icon-btn-danger:hover:not(:disabled) {
+.kinko-root .kinko-icon-btn-danger:hover:not(:disabled) {
   color: var(--kinko-danger);
   background: color-mix(in srgb, var(--kinko-danger) 12%, transparent);
 }
 
-.kinko-mini-icon-btn {
+.kinko-root .kinko-mini-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -270,12 +296,14 @@
   flex-shrink: 0;
 }
 
-.kinko-mini-icon-btn:hover {
+.kinko-root .kinko-mini-icon-btn:hover {
   background: var(--kinko-hover);
   color: var(--kinko-text);
 }
 
-.kinko-link-btn {
+.kinko-root .kinko-link-btn {
+  display: inline-flex;
+  align-items: center;
   background: transparent;
   border: 0;
   padding: 2px 6px;
@@ -286,19 +314,19 @@
   flex-shrink: 0;
 }
 
-.kinko-link-btn:hover {
+.kinko-root .kinko-link-btn:hover {
   background: var(--kinko-hover);
 }
 
-.kinko-btn-row {
+.kinko-root .kinko-btn-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.kinko-input,
-.kinko-select,
-.kinko-textarea {
+.kinko-root .kinko-input,
+.kinko-root .kinko-select,
+.kinko-root .kinko-textarea {
   width: 100%;
   min-height: 38px;
   padding: 8px 12px;
@@ -311,14 +339,14 @@
   line-height: 1.4;
 }
 
-.kinko-textarea {
+.kinko-root .kinko-textarea {
   min-height: 180px;
   font-family: var(--kinko-font-mono);
   font-size: 13px;
   resize: vertical;
 }
 
-.kinko-select {
+.kinko-root .kinko-select {
   width: auto;
   min-height: 32px;
   padding: 4px 8px;
@@ -326,59 +354,59 @@
   background: var(--kinko-bg);
 }
 
-.kinko-form {
+.kinko-root .kinko-form {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
-.kinko-field {
+.kinko-root .kinko-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.kinko-field-label {
+.kinko-root .kinko-field-label {
   font-size: 13px;
   font-weight: 600;
   color: var(--kinko-text);
 }
 
-.kinko-field-note {
+.kinko-root .kinko-field-note {
   font-size: 12.5px;
   color: var(--kinko-muted);
   margin: 0;
   overflow-wrap: anywhere;
 }
 
-.kinko-field-note.kinko-is-ok {
+.kinko-root .kinko-field-note.kinko-is-ok {
   color: var(--kinko-ok);
 }
 
-.kinko-field-note.kinko-is-err,
-.kinko-field-error {
+.kinko-root .kinko-field-note.kinko-is-err,
+.kinko-root .kinko-field-error {
   font-size: 12.5px;
   color: var(--kinko-danger);
 }
 
-.kinko-pw-row {
+.kinko-root .kinko-pw-row {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.kinko-pw-row .kinko-input {
+.kinko-root .kinko-pw-row .kinko-input {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.kinko-pw-toggle {
+.kinko-root .kinko-pw-toggle {
   border: 1px solid var(--kinko-border);
   min-height: 38px;
   min-width: 38px;
 }
 
-.kinko-check-row {
+.kinko-root .kinko-check-row {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -389,7 +417,7 @@
   cursor: pointer;
 }
 
-.kinko-checkbox {
+.kinko-root .kinko-checkbox {
   width: 18px;
   height: 18px;
   margin: 2px 0 0;
@@ -397,14 +425,14 @@
   accent-color: var(--kinko-accent);
 }
 
-.kinko-check-text {
+.kinko-root .kinko-check-text {
   font-size: 13px;
   line-height: 1.5;
   color: var(--kinko-text);
 }
 
 /* アラート・バナー・バッジ */
-.kinko-alert {
+.kinko-root .kinko-alert {
   padding: 10px 12px;
   border-radius: var(--kinko-radius-s);
   font-size: 13px;
@@ -414,35 +442,35 @@
   overflow-wrap: anywhere;
 }
 
-.kinko-alert[hidden] {
+.kinko-root .kinko-alert[hidden] {
   display: none;
 }
 
-.kinko-alert-error {
+.kinko-root .kinko-alert-error {
   background: color-mix(in srgb, var(--kinko-danger) 10%, var(--kinko-bg));
   border-color: color-mix(in srgb, var(--kinko-danger) 35%, transparent);
   color: var(--kinko-danger);
 }
 
-.kinko-alert-warn {
+.kinko-root .kinko-alert-warn {
   background: color-mix(in srgb, var(--kinko-warn) 12%, var(--kinko-bg));
   border-color: color-mix(in srgb, var(--kinko-warn) 38%, transparent);
   color: var(--kinko-text);
 }
 
-.kinko-alert-ok {
+.kinko-root .kinko-alert-ok {
   background: color-mix(in srgb, var(--kinko-ok) 11%, var(--kinko-bg));
   border-color: color-mix(in srgb, var(--kinko-ok) 36%, transparent);
   color: var(--kinko-text);
 }
 
-.kinko-alert-info {
+.kinko-root .kinko-alert-info {
   background: color-mix(in srgb, var(--kinko-accent) 10%, var(--kinko-bg));
   border-color: color-mix(in srgb, var(--kinko-accent) 32%, transparent);
   color: var(--kinko-text);
 }
 
-.kinko-status-banner {
+.kinko-root .kinko-status-banner {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -454,11 +482,11 @@
   color: var(--kinko-text);
 }
 
-.kinko-status-banner[hidden] {
+.kinko-root .kinko-status-banner[hidden] {
   display: none;
 }
 
-.kinko-spinner {
+.kinko-root .kinko-spinner {
   width: 16px;
   height: 16px;
   border-radius: 50%;
@@ -474,14 +502,14 @@
   }
 }
 
-.kinko-badges {
+.kinko-root .kinko-badges {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 2px;
 }
 
-.kinko-badge {
+.kinko-root .kinko-badge {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -494,48 +522,61 @@
   border: 1px solid var(--kinko-border);
 }
 
-.kinko-badge-warn {
+.kinko-root .kinko-badge-warn {
   background: color-mix(in srgb, var(--kinko-warn) 16%, transparent);
   border-color: color-mix(in srgb, var(--kinko-warn) 42%, transparent);
   color: var(--kinko-warn);
 }
 
-.kinko-badge-info {
+.kinko-root .kinko-badge-info {
   background: color-mix(in srgb, var(--kinko-accent) 14%, transparent);
   border-color: color-mix(in srgb, var(--kinko-accent) 36%, transparent);
   color: var(--kinko-accent);
 }
 
-.kinko-badge-ok {
+.kinko-root .kinko-badge-ok {
   background: color-mix(in srgb, var(--kinko-ok) 14%, transparent);
   border-color: color-mix(in srgb, var(--kinko-ok) 36%, transparent);
   color: var(--kinko-ok);
 }
 
-.kinko-badge-err {
+.kinko-root .kinko-badge-err {
   background: color-mix(in srgb, var(--kinko-danger) 14%, transparent);
   border-color: color-mix(in srgb, var(--kinko-danger) 36%, transparent);
   color: var(--kinko-danger);
 }
 
-.kinko-badge-muted {
+.kinko-root .kinko-badge-muted {
   background: var(--kinko-bg-sub);
   color: var(--kinko-muted);
 }
 
 /* 認証画面（未作成・ロック中） */
-.kinko-auth-wrap {
+.kinko-root .kinko-auth-wrap {
   flex: 1 1 auto;
-  overflow: auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-padding: 12px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
-    max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  padding: 20px 16px;
   background: var(--kinko-bg-sub);
 }
 
-.kinko-auth-card {
+/* 送れる欄の最後に、下のバーの分の空きを作る */
+.kinko-root .kinko-auth-wrap::after,
+.kinko-root .kinko-modal-backdrop::after {
+  content: "";
+  flex: 0 0 auto;
+  height: var(--kinko-bottom);
+}
+
+/* 中央寄せは align-items でなく余白で行う。はみ出した時に、上が切れて戻れなくなるのを防ぐ */
+.kinko-root .kinko-auth-card {
+  flex: 0 0 auto;
+  margin: auto 0;
   width: 100%;
   max-width: 460px;
   padding: 28px 24px;
@@ -548,7 +589,7 @@
   gap: 18px;
 }
 
-.kinko-auth-brand {
+.kinko-root .kinko-auth-brand {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -556,7 +597,7 @@
   gap: 8px;
 }
 
-.kinko-auth-emblem {
+.kinko-root .kinko-auth-emblem {
   width: 52px;
   height: 52px;
   border-radius: 16px;
@@ -568,56 +609,56 @@
   border: 1px solid color-mix(in srgb, var(--kinko-accent) 26%, transparent);
 }
 
-.kinko-auth-title {
+.kinko-root .kinko-auth-title {
   margin: 0;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
-.kinko-auth-subtitle {
+.kinko-root .kinko-auth-subtitle {
   margin: 0;
   font-size: 13px;
   color: var(--kinko-muted);
   line-height: 1.55;
 }
 
-.kinko-tip-box {
+.kinko-root .kinko-tip-box {
   padding: 12px 14px;
   border-radius: var(--kinko-radius-m);
   background: var(--kinko-bg-sub);
   border: 1px solid var(--kinko-border);
 }
 
-.kinko-tip-title {
+.kinko-root .kinko-tip-title {
   font-size: 12.5px;
   font-weight: 700;
   margin-bottom: 4px;
   color: var(--kinko-text);
 }
 
-.kinko-tip-text {
+.kinko-root .kinko-tip-text {
   margin: 0;
   font-size: 12.5px;
   color: var(--kinko-muted);
   line-height: 1.55;
 }
 
-.kinko-strength {
+.kinko-root .kinko-strength {
   display: flex;
   flex-direction: column;
   gap: 5px;
   margin-top: 2px;
 }
 
-.kinko-strength-track {
+.kinko-root .kinko-strength-track {
   height: 6px;
   border-radius: 999px;
   background: var(--kinko-bg-alt);
   overflow: hidden;
 }
 
-.kinko-strength-fill {
+.kinko-root .kinko-strength-fill {
   height: 100%;
   width: 0%;
   border-radius: 999px;
@@ -625,61 +666,57 @@
   transition: width 0.2s ease, background 0.2s ease;
 }
 
-.kinko-strength-fill[data-level="1"] {
+.kinko-root .kinko-strength-fill[data-level="1"] {
   width: 25%;
   background: var(--kinko-danger);
 }
 
-.kinko-strength-fill[data-level="2"] {
+.kinko-root .kinko-strength-fill[data-level="2"] {
   width: 50%;
   background: var(--kinko-warn);
 }
 
-.kinko-strength-fill[data-level="3"] {
+.kinko-root .kinko-strength-fill[data-level="3"] {
   width: 75%;
   background: var(--kinko-accent);
 }
 
-.kinko-strength-fill[data-level="4"] {
+.kinko-root .kinko-strength-fill[data-level="4"] {
   width: 100%;
   background: var(--kinko-ok);
 }
 
-.kinko-strength-meta {
+.kinko-root .kinko-strength-meta {
   display: flex;
   justify-content: space-between;
   font-size: 12px;
   font-weight: 600;
 }
 
-.kinko-strength-label {
+.kinko-root .kinko-strength-label {
   color: var(--kinko-text);
 }
 
-.kinko-strength-len {
+.kinko-root .kinko-strength-len {
   color: var(--kinko-muted);
 }
 
-.kinko-strength-hint {
+.kinko-root .kinko-strength-hint {
   font-size: 12px;
   color: var(--kinko-muted);
 }
 
 /* アンロック後のメインシェル */
-.kinko-shell {
+.kinko-root .kinko-shell {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
 }
 
-.kinko-topbar {
+.kinko-root .kinko-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -691,7 +728,7 @@
   flex-shrink: 0;
 }
 
-.kinko-topbar-left {
+.kinko-root .kinko-topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -699,11 +736,11 @@
   flex: 1 1 auto;
 }
 
-.kinko-brand-ico {
+.kinko-root .kinko-brand-ico {
   color: var(--kinko-accent);
 }
 
-.kinko-topbar-title {
+.kinko-root .kinko-topbar-title {
   font-size: 14.5px;
   font-weight: 700;
   min-width: 0;
@@ -712,18 +749,18 @@
   white-space: nowrap;
 }
 
-.kinko-topbar-right {
+.kinko-root .kinko-topbar-right {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
 
-.kinko-back-btn {
+.kinko-root .kinko-back-btn {
   display: none;
 }
 
-.kinko-warn-pill {
+.kinko-root .kinko-warn-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -737,12 +774,12 @@
   font-weight: 700;
 }
 
-.kinko-warn-pill[hidden] {
+.kinko-root .kinko-warn-pill[hidden] {
   display: none;
 }
 
 /* 2 列レイアウト（既定） */
-.kinko-workspace {
+.kinko-root .kinko-workspace {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
@@ -750,18 +787,20 @@
   overflow: hidden;
 }
 
-.kinko-sidebar {
+.kinko-root .kinko-sidebar {
   width: 324px;
   flex: 0 0 324px;
   border-right: 1px solid var(--kinko-border);
   background: var(--kinko-bg-sub);
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  padding-bottom: var(--kinko-bottom);
 }
 
-.kinko-main {
+.kinko-root .kinko-main {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -769,11 +808,12 @@
   flex-direction: column;
   background: var(--kinko-bg);
   overflow: hidden;
+  padding-bottom: var(--kinko-bottom);
 }
 
 /* サイドバー内部 */
-.kinko-sidebar-inner {
-  position: relative;
+/* 一覧だけでなく、欄ごと送る。キーボードや横向きで低くなっても、一覧の最後まで届く（検索欄は上に残る） */
+.kinko-root .kinko-sidebar-inner {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -781,10 +821,18 @@
   min-width: 0;
   padding: 10px;
   gap: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
-.kinko-search-box {
-  position: relative;
+.kinko-root .kinko-sidebar-inner > * {
+  flex-shrink: 0;
+}
+
+.kinko-root .kinko-search-box {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   background: var(--kinko-bg-field);
@@ -792,15 +840,16 @@
   border-radius: var(--kinko-radius-s);
   padding: 0 4px 0 10px;
   min-height: 36px;
+  flex: 0 0 auto;
 }
 
-.kinko-search-ico {
+.kinko-root .kinko-search-ico {
   color: var(--kinko-faint);
   display: inline-flex;
   margin-right: 6px;
 }
 
-.kinko-search-input {
+.kinko-root .kinko-search-input {
   flex: 1 1 auto;
   min-width: 0;
   border: 0;
@@ -808,36 +857,40 @@
   color: var(--kinko-text);
   font-family: inherit;
   font-size: 13.5px;
+  height: auto;
+  border-radius: 0;
+  box-shadow: none;
   padding: 6px 0;
 }
 
-.kinko-search-input:focus {
+.kinko-root .kinko-search-input:focus {
   outline: none;
+  box-shadow: none;
 }
 
-.kinko-search-box:focus-within {
+.kinko-root .kinko-search-box:focus-within {
   border-color: var(--kinko-accent);
 }
 
-.kinko-search-clear {
+.kinko-root .kinko-search-clear {
   min-width: 28px;
   min-height: 28px;
 }
 
-.kinko-sidebar-actions {
+.kinko-root .kinko-sidebar-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
-.kinko-action-btn {
+.kinko-root .kinko-action-btn {
   width: 100%;
   justify-content: center;
   padding: 0 8px;
   overflow: hidden;
 }
 
-.kinko-sidebar-subbar {
+.kinko-root .kinko-sidebar-subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -845,7 +898,7 @@
   flex-wrap: wrap;
 }
 
-.kinko-segmented {
+.kinko-root .kinko-segmented {
   display: inline-flex;
   padding: 2px;
   border-radius: var(--kinko-radius-s);
@@ -853,7 +906,10 @@
   border: 1px solid var(--kinko-border);
 }
 
-.kinko-seg-btn {
+.kinko-root .kinko-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 0;
   background: transparent;
   color: var(--kinko-muted);
@@ -866,13 +922,13 @@
   white-space: nowrap;
 }
 
-.kinko-seg-btn.kinko-is-active {
+.kinko-root .kinko-seg-btn.kinko-is-active {
   background: var(--kinko-bg);
   color: var(--kinko-text);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.kinko-target-bar {
+.kinko-root .kinko-target-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -886,17 +942,14 @@
   border-radius: var(--kinko-radius-s);
 }
 
-.kinko-tree-area {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
+.kinko-root .kinko-tree-area {
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding-right: 2px;
 }
 
-.kinko-tree-row {
+.kinko-root .kinko-tree-row {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -906,24 +959,25 @@
   transition: background 0.12s ease;
 }
 
-.kinko-tree-row:hover {
+.kinko-root .kinko-tree-row:hover {
   background: var(--kinko-hover);
 }
 
-.kinko-tree-row.kinko-is-selected {
+.kinko-root .kinko-tree-row.kinko-is-selected {
   background: color-mix(in srgb, var(--kinko-accent) 16%, transparent);
 }
 
-.kinko-tree-row.kinko-is-active-folder {
+.kinko-root .kinko-tree-row.kinko-is-active-folder {
   background: color-mix(in srgb, var(--kinko-accent) 8%, transparent);
 }
 
-.kinko-tree-row.kinko-is-drop-target {
+.kinko-root .kinko-tree-row.kinko-is-drop-target {
   outline: 2px dashed var(--kinko-accent);
   background: color-mix(in srgb, var(--kinko-accent) 14%, transparent);
 }
 
-.kinko-tree-main {
+.kinko-root .kinko-tree-main {
+  align-self: stretch;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -939,8 +993,8 @@
   cursor: pointer;
 }
 
-.kinko-tree-chev,
-.kinko-tree-chev-spacer {
+.kinko-root .kinko-tree-chev,
+.kinko-root .kinko-tree-chev-spacer {
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
@@ -950,14 +1004,14 @@
   color: var(--kinko-faint);
 }
 
-.kinko-tree-textcol {
+.kinko-root .kinko-tree-textcol {
   display: flex;
   flex-direction: column;
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.kinko-tree-name {
+.kinko-root .kinko-tree-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -965,8 +1019,8 @@
   font-weight: 500;
 }
 
-.kinko-tree-excerpt,
-.kinko-tree-meta {
+.kinko-root .kinko-tree-excerpt,
+.kinko-root .kinko-tree-meta {
   font-size: 11.5px;
   color: var(--kinko-muted);
   overflow: hidden;
@@ -974,20 +1028,44 @@
   white-space: nowrap;
 }
 
-.kinko-row-ops {
+.kinko-root .kinko-tree-path {
+  font-size: 11.5px;
+  color: var(--kinko-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kinko-root .kinko-search-status {
+  flex: 0 0 auto;
+  min-height: 20px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--kinko-muted);
+}
+
+.kinko-root .kinko-search-divider {
+  padding: 10px 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--kinko-muted);
+}
+
+.kinko-root .kinko-row-ops {
   display: flex;
   align-items: center;
   gap: 1px;
   flex-shrink: 0;
 }
 
-.kinko-trash-row {
+.kinko-root .kinko-trash-row {
   padding: 6px 8px;
   justify-content: space-between;
   gap: 8px;
 }
 
-.kinko-trash-info {
+.kinko-root .kinko-trash-info {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -995,7 +1073,7 @@
   flex: 1 1 auto;
 }
 
-.kinko-drop-overlay {
+.kinko-root .kinko-drop-overlay {
   position: absolute;
   inset: 8px;
   border-radius: var(--kinko-radius-m);
@@ -1010,24 +1088,35 @@
   z-index: 10;
 }
 
-.kinko-drop-overlay[hidden] {
+.kinko-root .kinko-drop-overlay[hidden] {
   display: none;
 }
 
 /* 空状態 */
-.kinko-empty-panel {
+.kinko-root .kinko-empty-panel {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   text-align: center;
   padding: 32px 24px;
   gap: 10px;
+  overflow: auto;
   color: var(--kinko-muted);
 }
 
-.kinko-empty-ico {
+/* 上下の中央寄せ。はみ出した時は上から始まる */
+.kinko-root .kinko-empty-panel > :first-child,
+.kinko-root .kinko-av-stage > :first-child {
+  margin-top: auto;
+}
+
+.kinko-root .kinko-empty-panel > :last-child,
+.kinko-root .kinko-av-stage > :last-child {
+  margin-bottom: auto;
+}
+
+.kinko-root .kinko-empty-ico {
   width: 52px;
   height: 52px;
   border-radius: 16px;
@@ -1039,21 +1128,21 @@
   color: var(--kinko-muted);
 }
 
-.kinko-empty-title {
+.kinko-root .kinko-empty-title {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
   color: var(--kinko-text);
 }
 
-.kinko-empty-desc {
+.kinko-root .kinko-empty-desc {
   margin: 0;
   max-width: 420px;
   font-size: 13.5px;
   line-height: 1.6;
 }
 
-.kinko-empty-inline {
+.kinko-root .kinko-empty-inline {
   padding: 18px 12px;
   text-align: center;
   color: var(--kinko-muted);
@@ -1062,9 +1151,9 @@
 }
 
 /* 詳細ペイン共通（ノート・メディア・設定・分岐・履歴） */
-.kinko-note-view,
-.kinko-media-view,
-.kinko-subview {
+.kinko-root .kinko-note-view,
+.kinko-root .kinko-media-view,
+.kinko-root .kinko-subview {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -1073,7 +1162,14 @@
   overflow: hidden;
 }
 
-.kinko-detail-header {
+/* 見出しと帯で高さを使い切る時は、本文の高さを残して、画面ごと送る */
+.kinko-root .kinko-note-view,
+.kinko-root .kinko-media-view {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.kinko-root .kinko-detail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1085,7 +1181,7 @@
   flex-shrink: 0;
 }
 
-.kinko-detail-title-block {
+.kinko-root .kinko-detail-title-block {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1093,7 +1189,7 @@
   gap: 2px;
 }
 
-.kinko-detail-title {
+.kinko-root .kinko-detail-title {
   margin: 0;
   font-size: 15.5px;
   font-weight: 700;
@@ -1102,40 +1198,40 @@
   white-space: nowrap;
 }
 
-.kinko-detail-meta,
-.kinko-save-status {
+.kinko-root .kinko-detail-meta,
+.kinko-root .kinko-save-status {
   font-size: 12px;
   color: var(--kinko-muted);
   min-height: 18px;
 }
 
-.kinko-save-status[data-status="dirty"] {
+.kinko-root .kinko-save-status[data-status="dirty"] {
   color: var(--kinko-warn);
   font-weight: 600;
 }
 
-.kinko-save-status[data-status="saving"] {
+.kinko-root .kinko-save-status[data-status="saving"] {
   color: var(--kinko-accent);
   font-weight: 600;
 }
 
-.kinko-save-status[data-status="saved"] {
+.kinko-root .kinko-save-status[data-status="saved"] {
   color: var(--kinko-ok);
 }
 
-.kinko-save-status[data-status="error"] {
+.kinko-root .kinko-save-status[data-status="error"] {
   color: var(--kinko-danger);
   font-weight: 600;
 }
 
-.kinko-detail-controls {
+.kinko-root .kinko-detail-controls {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.kinko-inline-banner {
+.kinko-root .kinko-inline-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1147,37 +1243,37 @@
   flex-shrink: 0;
 }
 
-.kinko-inline-banner[hidden] {
+.kinko-root .kinko-inline-banner[hidden] {
   display: none;
 }
 
 /* ノート本文 */
-.kinko-note-body {
+.kinko-root .kinko-note-body {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 0;
+  min-height: 220px;
   overflow: hidden;
 }
 
-.kinko-editor-host,
-.kinko-preview-host {
+.kinko-root .kinko-editor-host,
+.kinko-root .kinko-preview-host {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }
 
-.kinko-editor-host[hidden],
-.kinko-preview-host[hidden] {
+.kinko-root .kinko-editor-host[hidden],
+.kinko-root .kinko-preview-host[hidden] {
   display: none;
 }
 
-.kinko-editor-host .cm-editor {
+.kinko-root .kinko-editor-host .cm-editor {
   height: 100%;
 }
 
 /* Markdown プレビュー */
-.kinko-md-body {
+.kinko-root .kinko-md-body {
   padding: 20px 24px 40px;
   max-width: 780px;
   font-family: var(--kinko-font-text);
@@ -1186,25 +1282,25 @@
   overflow-wrap: anywhere;
 }
 
-.kinko-md-body h1,
-.kinko-md-body h2,
-.kinko-md-body h3,
-.kinko-md-body h4 {
+.kinko-root .kinko-md-body h1,
+.kinko-root .kinko-md-body h2,
+.kinko-root .kinko-md-body h3,
+.kinko-root .kinko-md-body h4 {
   margin: 1.3em 0 0.5em;
   line-height: 1.3;
   font-weight: 700;
 }
 
-.kinko-md-body h1:first-child,
-.kinko-md-body h2:first-child {
+.kinko-root .kinko-md-body h1:first-child,
+.kinko-root .kinko-md-body h2:first-child {
   margin-top: 0;
 }
 
-.kinko-md-body p {
+.kinko-root .kinko-md-body p {
   margin: 0.7em 0;
 }
 
-.kinko-md-body code {
+.kinko-root .kinko-md-body code {
   font-family: var(--kinko-font-mono);
   font-size: 0.9em;
   padding: 2px 5px;
@@ -1212,7 +1308,7 @@
   background: var(--kinko-bg-sub);
 }
 
-.kinko-md-body pre {
+.kinko-root .kinko-md-body pre {
   padding: 12px 14px;
   border-radius: var(--kinko-radius-m);
   background: var(--kinko-bg-sub);
@@ -1220,12 +1316,12 @@
   overflow-x: auto;
 }
 
-.kinko-md-body pre code {
+.kinko-root .kinko-md-body pre code {
   padding: 0;
   background: transparent;
 }
 
-.kinko-md-body blockquote {
+.kinko-root .kinko-md-body blockquote {
   margin: 0.9em 0;
   padding: 6px 14px;
   border-left: 3px solid var(--kinko-accent);
@@ -1234,43 +1330,43 @@
   border-radius: 0 var(--kinko-radius-s) var(--kinko-radius-s) 0;
 }
 
-.kinko-md-body table {
+.kinko-root .kinko-md-body table {
   border-collapse: collapse;
   width: 100%;
   margin: 1em 0;
   font-size: 13.5px;
 }
 
-.kinko-md-body th,
-.kinko-md-body td {
+.kinko-root .kinko-md-body th,
+.kinko-root .kinko-md-body td {
   border: 1px solid var(--kinko-border);
   padding: 6px 10px;
   text-align: left;
 }
 
-.kinko-md-body th {
+.kinko-root .kinko-md-body th {
   background: var(--kinko-bg-sub);
 }
 
-.kinko-wikilink {
+.kinko-root .kinko-wikilink {
   color: var(--kinko-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
 }
 
-.kinko-wikilink.kinko-is-missing {
+.kinko-root .kinko-wikilink.kinko-is-missing {
   color: var(--kinko-muted);
   text-decoration-style: dashed;
 }
 
-.kinko-link-blocked {
+.kinko-root .kinko-link-blocked {
   color: var(--kinko-muted);
   text-decoration: line-through;
   cursor: not-allowed;
 }
 
-.kinko-ext-img-blocked {
+.kinko-root .kinko-ext-img-blocked {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1284,7 +1380,7 @@
   overflow-wrap: anywhere;
 }
 
-.kinko-embed-box {
+.kinko-root .kinko-embed-box {
   margin: 12px 0;
   padding: 10px;
   border-radius: var(--kinko-radius-m);
@@ -1296,7 +1392,7 @@
   gap: 6px;
 }
 
-.kinko-embed-img {
+.kinko-root .kinko-embed-img {
   max-width: 100%;
   max-height: 440px;
   border-radius: var(--kinko-radius-s);
@@ -1304,17 +1400,17 @@
   display: block;
 }
 
-.kinko-embed-media {
+.kinko-root .kinko-embed-media {
   max-width: 100%;
 }
 
-.kinko-embed-caption {
+.kinko-root .kinko-embed-caption {
   font-size: 12px;
   color: var(--kinko-muted);
 }
 
-.kinko-embed-missing,
-.kinko-embed-loading {
+.kinko-root .kinko-embed-missing,
+.kinko-root .kinko-embed-loading {
   font-size: 12.5px;
   color: var(--kinko-muted);
   padding: 6px 10px;
@@ -1324,7 +1420,7 @@
 }
 
 /* secret カード */
-.kinko-secret-card {
+.kinko-root .kinko-secret-card {
   margin: 14px 0;
   border-radius: var(--kinko-radius-m);
   border: 1px solid color-mix(in srgb, var(--kinko-accent) 32%, var(--kinko-border));
@@ -1332,7 +1428,7 @@
   overflow: hidden;
 }
 
-.kinko-secret-head {
+.kinko-root .kinko-secret-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1344,12 +1440,12 @@
   color: var(--kinko-text);
 }
 
-.kinko-secret-list {
+.kinko-root .kinko-secret-list {
   display: flex;
   flex-direction: column;
 }
 
-.kinko-secret-row {
+.kinko-root .kinko-secret-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1359,18 +1455,18 @@
   border-bottom: 1px solid var(--kinko-border);
 }
 
-.kinko-secret-row:last-child {
+.kinko-root .kinko-secret-row:last-child {
   border-bottom: 0;
 }
 
-.kinko-secret-key {
+.kinko-root .kinko-secret-key {
   font-size: 13px;
   font-weight: 600;
   min-width: 110px;
   color: var(--kinko-text);
 }
 
-.kinko-secret-valwrap {
+.kinko-root .kinko-secret-valwrap {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1378,7 +1474,7 @@
   min-width: 0;
 }
 
-.kinko-secret-val {
+.kinko-root .kinko-secret-val {
   font-family: var(--kinko-font-mono);
   font-size: 13px;
   letter-spacing: 0.08em;
@@ -1388,51 +1484,51 @@
   padding: 0;
 }
 
-.kinko-secret-val.kinko-is-revealed {
+.kinko-root .kinko-secret-val.kinko-is-revealed {
   color: var(--kinko-text);
   letter-spacing: normal;
 }
 
-.kinko-secret-countdown {
+.kinko-root .kinko-secret-countdown {
   font-size: 11.5px;
   color: var(--kinko-ok);
   margin-top: 2px;
 }
 
-.kinko-secret-countdown:empty {
+.kinko-root .kinko-secret-countdown:empty {
   display: none;
 }
 
-.kinko-icon-group {
+.kinko-root .kinko-icon-group {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
 
-.kinko-secret-actions {
+.kinko-root .kinko-secret-actions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
 
-.kinko-secret-empty {
+.kinko-root .kinko-secret-empty {
   padding: 12px;
   font-size: 13px;
   color: var(--kinko-muted);
 }
 
 /* メディア・画像・PDF・汎用ファイル */
-.kinko-media-body {
+.kinko-root .kinko-media-body {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
+  flex: 1 0 0;
+  min-height: 220px;
+  overflow: auto;
 }
 
-.kinko-viewer-toolbar {
+.kinko-root .kinko-viewer-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1443,8 +1539,8 @@
   flex-shrink: 0;
 }
 
-.kinko-zoom-label,
-.kinko-pdf-pageinfo {
+.kinko-root .kinko-zoom-label,
+.kinko-root .kinko-pdf-pageinfo {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--kinko-muted);
@@ -1452,12 +1548,12 @@
   text-align: center;
 }
 
-.kinko-pdf-pageinfo {
+.kinko-root .kinko-pdf-pageinfo {
   margin-left: auto;
   text-align: right;
 }
 
-.kinko-image-stage {
+.kinko-root .kinko-image-stage {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
@@ -1470,11 +1566,11 @@
   padding: 16px;
 }
 
-.kinko-image-stage:active {
+.kinko-root .kinko-image-stage:active {
   cursor: grabbing;
 }
 
-.kinko-image-el {
+.kinko-root .kinko-image-el {
   user-select: none;
   -webkit-user-select: none;
   transform-origin: center center;
@@ -1482,13 +1578,13 @@
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.14);
 }
 
-.kinko-image-el.kinko-img-fit {
+.kinko-root .kinko-image-el.kinko-img-fit {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
 }
 
-.kinko-pdf-scroll {
+.kinko-root .kinko-pdf-scroll {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
@@ -1500,7 +1596,7 @@
   gap: 16px;
 }
 
-.kinko-pdf-page-slot {
+.kinko-root .kinko-pdf-page-slot {
   position: relative;
   flex: 0 0 auto;
   margin-inline: auto;
@@ -1511,47 +1607,46 @@
   min-height: 220px;
 }
 
-.kinko-pdf-canvas {
+.kinko-root .kinko-pdf-canvas {
   display: block;
   background: #ffffff;
   border-radius: var(--kinko-radius-s);
   box-shadow: 0 3px 14px rgba(0, 0, 0, 0.14);
 }
 
-.kinko-pdf-page-num {
+.kinko-root .kinko-pdf-page-num {
   font-size: 11.5px;
   color: var(--kinko-muted);
 }
 
-.kinko-av-stage {
-  flex: 1 1 auto;
+.kinko-root .kinko-av-stage {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 14px;
   padding: 24px;
   background: var(--kinko-bg-sub);
 }
 
-.kinko-audio-player {
+.kinko-root .kinko-audio-player {
   width: 100%;
   max-width: 480px;
 }
 
-.kinko-video-player {
+.kinko-root .kinko-video-player {
   max-width: 100%;
   max-height: 70vh;
   border-radius: var(--kinko-radius-m);
   background: #000000;
 }
 
-.kinko-av-caption {
+.kinko-root .kinko-av-caption {
   font-size: 13px;
   color: var(--kinko-muted);
 }
 
-.kinko-generic-card {
+.kinko-root .kinko-generic-card {
   margin: auto;
   max-width: 460px;
   width: calc(100% - 32px);
@@ -1566,7 +1661,7 @@
   gap: 12px;
 }
 
-.kinko-generic-ico {
+.kinko-root .kinko-generic-ico {
   width: 52px;
   height: 52px;
   border-radius: 14px;
@@ -1578,14 +1673,14 @@
   color: var(--kinko-accent);
 }
 
-.kinko-generic-name {
+.kinko-root .kinko-generic-name {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
 
-.kinko-meta-dl {
+.kinko-root .kinko-meta-dl {
   width: 100%;
   display: grid;
   grid-template-columns: auto 1fr;
@@ -1599,17 +1694,17 @@
   font-size: 13px;
 }
 
-.kinko-meta-dl dt {
+.kinko-root .kinko-meta-dl dt {
   color: var(--kinko-muted);
   font-weight: 600;
 }
 
-.kinko-meta-dl dd {
+.kinko-root .kinko-meta-dl dd {
   margin: 0;
   overflow-wrap: anywhere;
 }
 
-.kinko-generic-note {
+.kinko-root .kinko-generic-note {
   margin: 0;
   font-size: 12.5px;
   color: var(--kinko-muted);
@@ -1617,7 +1712,11 @@
 }
 
 /* サブビュー（分岐統合・履歴・設定） */
-.kinko-subview-body {
+.kinko-root .kinko-subview-body > * {
+  flex-shrink: 0;
+}
+
+.kinko-root .kinko-subview-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -1627,12 +1726,12 @@
   gap: 16px;
 }
 
-.kinko-settings-body {
+.kinko-root .kinko-settings-body {
   max-width: 780px;
   width: 100%;
 }
 
-.kinko-card {
+.kinko-root .kinko-card {
   padding: 16px;
   border-radius: var(--kinko-radius-m);
   border: 1px solid var(--kinko-border);
@@ -1642,20 +1741,20 @@
   gap: 12px;
 }
 
-.kinko-card-title {
+.kinko-root .kinko-card-title {
   margin: 0;
   font-size: 14.5px;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
 
-.kinko-merge-grid {
+.kinko-root .kinko-merge-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
-.kinko-merge-card-head {
+.kinko-root .kinko-merge-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1663,7 +1762,7 @@
   flex-wrap: wrap;
 }
 
-.kinko-merge-pre {
+.kinko-root .kinko-merge-pre {
   margin: 0;
   padding: 12px;
   border-radius: var(--kinko-radius-s);
@@ -1678,7 +1777,7 @@
   overflow-y: auto;
 }
 
-.kinko-merge-both-row {
+.kinko-root .kinko-merge-both-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1690,7 +1789,7 @@
   background: var(--kinko-bg-sub);
 }
 
-.kinko-history-layout {
+.kinko-root .kinko-history-layout {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
   flex: 1 1 auto;
@@ -1698,7 +1797,7 @@
   overflow: hidden;
 }
 
-.kinko-history-list {
+.kinko-root .kinko-history-list {
   border-right: 1px solid var(--kinko-border);
   background: var(--kinko-bg-sub);
   overflow-y: auto;
@@ -1708,7 +1807,7 @@
   gap: 6px;
 }
 
-.kinko-history-row {
+.kinko-root .kinko-history-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1723,16 +1822,16 @@
   cursor: pointer;
 }
 
-.kinko-history-row:hover {
+.kinko-root .kinko-history-row:hover {
   border-color: var(--kinko-border);
 }
 
-.kinko-history-row.kinko-is-selected {
+.kinko-root .kinko-history-row.kinko-is-selected {
   border-color: var(--kinko-accent);
   background: color-mix(in srgb, var(--kinko-accent) 10%, var(--kinko-bg));
 }
 
-.kinko-history-row-top {
+.kinko-root .kinko-history-row-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1740,17 +1839,17 @@
   flex-wrap: wrap;
 }
 
-.kinko-history-date {
+.kinko-root .kinko-history-date {
   font-size: 12.5px;
   font-weight: 600;
 }
 
-.kinko-history-row-sub {
+.kinko-root .kinko-history-row-sub {
   font-size: 11.5px;
   color: var(--kinko-muted);
 }
 
-.kinko-history-preview {
+.kinko-root .kinko-history-preview {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1759,7 +1858,7 @@
   gap: 12px;
 }
 
-.kinko-history-rev-head {
+.kinko-root .kinko-history-rev-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1769,18 +1868,18 @@
   border-bottom: 1px solid var(--kinko-border);
 }
 
-.kinko-history-content {
+.kinko-root .kinko-history-content {
   flex: 1 1 auto;
 }
 
 /* 警告一覧・進捗バー */
-.kinko-warn-list {
+.kinko-root .kinko-warn-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.kinko-warn-item {
+.kinko-root .kinko-warn-item {
   padding: 12px;
   border-radius: var(--kinko-radius-s);
   background: var(--kinko-bg);
@@ -1791,21 +1890,21 @@
   gap: 8px;
 }
 
-.kinko-warn-item-head {
+.kinko-root .kinko-warn-item-head {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.kinko-warn-msg {
+.kinko-root .kinko-warn-msg {
   margin: 0;
   font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
-.kinko-progress-box {
+.kinko-root .kinko-progress-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1815,60 +1914,65 @@
   border: 1px solid var(--kinko-border);
 }
 
-.kinko-progress-box[hidden] {
+.kinko-root .kinko-progress-box[hidden] {
   display: none;
 }
 
-.kinko-progress-label {
+.kinko-root .kinko-progress-label {
   font-size: 13px;
   font-weight: 600;
 }
 
-.kinko-progress-track {
+.kinko-root .kinko-progress-track {
   height: 8px;
   border-radius: 999px;
   background: var(--kinko-bg-alt);
   overflow: hidden;
 }
 
-.kinko-progress-bar {
+.kinko-root .kinko-progress-bar {
   height: 100%;
   width: 0%;
   background: var(--kinko-accent);
   transition: width 0.2s ease;
 }
 
-.kinko-progress-count {
+.kinko-root .kinko-progress-count {
   font-size: 12px;
   color: var(--kinko-muted);
   text-align: right;
 }
 
 /* モーダル */
-.kinko-modal-host {
+.kinko-root .kinko-modal-host {
   position: absolute;
   inset: 0;
   z-index: 500;
 }
 
-.kinko-modal-host[hidden] {
+.kinko-root .kinko-modal-host[hidden] {
   display: none;
 }
 
-.kinko-modal-backdrop {
+.kinko-root .kinko-modal-backdrop {
   position: absolute;
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-padding: 12px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
   padding: 16px;
 }
 
-.kinko-modal {
+/* 低い画面では、窓の中でなく背景ごと送る。見出しとボタンだけで高さを使い切っても、全部に届く */
+.kinko-root .kinko-modal {
+  flex: 0 0 auto;
+  margin: auto 0;
   width: 100%;
   max-width: 440px;
-  max-height: 90%;
   display: flex;
   flex-direction: column;
   border-radius: var(--kinko-radius-l);
@@ -1878,7 +1982,7 @@
   overflow: hidden;
 }
 
-.kinko-modal-header {
+.kinko-root .kinko-modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1887,28 +1991,27 @@
   border-bottom: 1px solid var(--kinko-border);
 }
 
-.kinko-modal-title {
+.kinko-root .kinko-modal-title {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
 }
 
-.kinko-modal-body {
+.kinko-root .kinko-modal-body {
   padding: 16px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.kinko-modal-text {
+.kinko-root .kinko-modal-text {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
-.kinko-modal-footer {
+.kinko-root .kinko-modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -1917,7 +2020,7 @@
   background: var(--kinko-bg-sub);
 }
 
-.kinko-folder-picker {
+.kinko-root .kinko-folder-picker {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1929,7 +2032,7 @@
   background: var(--kinko-bg-sub);
 }
 
-.kinko-folder-choice {
+.kinko-root .kinko-folder-choice {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1945,18 +2048,27 @@
   cursor: pointer;
 }
 
-.kinko-folder-choice:hover {
+.kinko-root .kinko-folder-choice:hover {
   background: var(--kinko-hover);
 }
 
-.kinko-folder-choice.kinko-is-selected {
+.kinko-root .kinko-folder-choice.kinko-is-selected {
   background: color-mix(in srgb, var(--kinko-accent) 18%, transparent);
   font-weight: 600;
 }
 
+/* PC の広い画面では、ボタンを残して一覧だけを送る */
+@container kinko (min-width: 721px) {
+  .kinko-root:not(.kinko-is-mobile) .kinko-tree-area {
+    flex: 1 1 0;
+    min-height: 120px;
+    overflow-y: auto;
+  }
+}
+
 /* コンテナクエリ: 狭い入れ物（Obsidian 横欄 420px・iPhone 390px）で 1 列へ切替 */
 @container kinko (max-width: 720px) {
-  .kinko-sidebar {
+  .kinko-root .kinko-sidebar {
     width: 100%;
     flex: 1 1 auto;
     border-right: 0;
@@ -1978,71 +2090,117 @@
     display: none;
   }
 
-  .kinko-merge-grid {
+  .kinko-root .kinko-merge-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .kinko-history-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(140px, 38%) minmax(0, 1fr);
+  .kinko-root .kinko-is-searching .kinko-sidebar-actions,
+  .kinko-root .kinko-is-searching .kinko-sidebar-subbar,
+  .kinko-root .kinko-is-searching .kinko-target-bar {
+    display: none;
   }
 
-  .kinko-history-list {
+  .kinko-root .kinko-sidebar {
+    padding-bottom: 0;
+  }
+
+  .kinko-root .kinko-sidebar-inner::after {
+    content: "";
+    flex: 0 0 auto;
+    height: var(--kinko-bottom);
+  }
+
+  .kinko-root .kinko-history-layout {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .kinko-root .kinko-history-list {
+    max-height: 232px;
     border-right: 0;
     border-bottom: 1px solid var(--kinko-border);
   }
 
-  .kinko-detail-header {
+  .kinko-root .kinko-history-preview {
+    overflow: visible;
+  }
+
+  .kinko-root .kinko-detail-header {
     padding: 10px 12px;
   }
 
-  .kinko-md-body {
+  .kinko-root .kinko-md-body {
     padding: 14px 14px 32px;
   }
 
-  .kinko-auth-card {
+  .kinko-root .kinko-auth-card {
     padding: 20px 16px;
   }
 
-  .kinko-btn-label-opt {
+  .kinko-root .kinko-btn-label-opt {
     display: none;
   }
 
-  .kinko-secret-row {
+  .kinko-root .kinko-secret-row {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
   }
 
-  .kinko-secret-valwrap {
+  .kinko-root .kinko-secret-valwrap {
     flex: 0 0 auto;
   }
 
-  .kinko-secret-actions {
+  .kinko-root .kinko-secret-actions {
     justify-content: flex-end;
   }
 
-  .kinko-detail-controls {
+  .kinko-root .kinko-detail-controls {
     width: 100%;
     justify-content: flex-start;
   }
 
-  .kinko-icon-group {
+  .kinko-root .kinko-icon-group {
     margin-left: auto;
   }
 }
 
 @media (hover: hover) {
-  .kinko-row-ops .kinko-mini-icon-btn {
+  .kinko-root .kinko-row-ops .kinko-mini-icon-btn {
     opacity: 0.52;
     width: 24px;
     height: 26px;
   }
 
-  .kinko-tree-row:hover .kinko-row-ops .kinko-mini-icon-btn,
-  .kinko-tree-row:focus-within .kinko-row-ops .kinko-mini-icon-btn {
+  .kinko-root .kinko-tree-row:hover .kinko-row-ops .kinko-mini-icon-btn,
+  .kinko-root .kinko-tree-row:focus-within .kinko-row-ops .kinko-mini-icon-btn {
     opacity: 1;
   }
+}
+
+/* スマホ: 上寄せ。文字は 16px 以上（iOS が、入力欄に触れた時に画面を拡大しない大きさ） */
+.kinko-root.kinko-is-mobile .kinko-auth-wrap,
+.kinko-root.kinko-is-mobile .kinko-modal-backdrop {
+  padding: 12px;
+}
+
+.kinko-root.kinko-is-mobile .kinko-auth-card,
+.kinko-root.kinko-is-mobile .kinko-modal {
+  margin: 0;
+}
+
+.kinko-root.kinko-is-mobile .kinko-input,
+.kinko-root.kinko-is-mobile .kinko-select,
+.kinko-root.kinko-is-mobile .kinko-textarea,
+.kinko-root.kinko-is-mobile .kinko-search-input {
+  font-size: 16px;
+}
+
+/* 探している間は、キーボードと結果に場所を譲る（横向きは 2 列なので、幅の規則だけでは足りない） */
+.kinko-root.kinko-is-mobile .kinko-is-searching .kinko-sidebar-actions,
+.kinko-root.kinko-is-mobile .kinko-is-searching .kinko-sidebar-subbar,
+.kinko-root.kinko-is-mobile .kinko-is-searching .kinko-target-bar {
+  display: none;
 }
 
 /* タッチ操作・モバイル向け 44px 以上のタップ領域 */
@@ -2063,33 +2221,33 @@
 }
 
 @container kinko (max-width: 440px) {
-  .kinko-topbar {
+  .kinko-root .kinko-topbar {
     padding: 6px 8px;
     gap: 6px;
   }
 
-  .kinko-btn,
-  .kinko-icon-btn,
-  .kinko-input,
-  .kinko-tree-row,
-  .kinko-seg-btn {
+  .kinko-root .kinko-btn,
+  .kinko-root .kinko-icon-btn,
+  .kinko-root .kinko-input,
+  .kinko-root .kinko-tree-row,
+  .kinko-root .kinko-seg-btn {
     min-height: 44px;
   }
 
-  .kinko-icon-btn {
+  .kinko-root .kinko-icon-btn {
     min-width: 44px;
   }
 
-  .kinko-mini-icon-btn {
+  .kinko-root .kinko-mini-icon-btn {
     width: 36px;
     height: 36px;
   }
 
-  .kinko-row-ops {
+  .kinko-root .kinko-row-ops {
     gap: 2px;
   }
 
-  .kinko-detail-controls {
+  .kinko-root .kinko-detail-controls {
     width: 100%;
     justify-content: flex-start;
   }

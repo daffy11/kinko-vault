@@ -227,7 +227,6 @@ function buildCreateForm(
 
   form.append(tipBox, field1, field2, ackLabel, errorBox, progressBox, submitBtn);
   card.append(form);
-  pw1.focus();
 }
 
 function buildUnlockForm(
@@ -307,7 +306,6 @@ function buildUnlockForm(
 
   form.append(field, errorBox, progressBox, submitBtn);
   card.append(form);
-  input.focus();
 }
 
 function createPasswordToggle(input: HTMLInputElement, host: KinkoHost): HTMLButtonElement {

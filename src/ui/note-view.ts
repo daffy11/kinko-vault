@@ -27,6 +27,8 @@ export interface NoteViewHandle {
   itemId: Id;
   flush(): Promise<void>;
   onItemsUpdated(): void;
+  /** 画面が低くなった時に、書いている行を見える所へ送る */
+  keepCursorVisible(): void;
   destroy(): void;
 }
 
@@ -593,6 +595,11 @@ export function mountNoteView(
       if (dirty || saving) {
         await runSave(true);
       }
+    },
+    keepCursorVisible() {
+      if (isStale() || !editorView?.hasFocus) return;
+      const { head } = editorView.state.selection.main;
+      editorView.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'nearest', yMargin: 24 }) });
     },
     onItemsUpdated() {
       if (isStale()) return;

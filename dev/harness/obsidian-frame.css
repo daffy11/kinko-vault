@@ -1,0 +1,127 @@
+/* iPhone の Obsidian の「入れ物」を、金庫の画面に効く所だけまねた物。本体の CSS の写しではなく、
+   調べて分かった寸法と効き方（1.16.2）を自前で書いている。金庫が崩れる原因になる物だけを入れる:
+   - 上のヘッダーと下のバーが、浮いて中身に重なる（is-floating-nav）か、場所を取る
+   - キーボードの分だけ、画面全体が低くなる（--keyboard-height）
+   - 中身の枠（.view-content）に、本体が余白とスクロールを付ける
+   - button と input の高さ・影・折り返しに、本体の規則が掛かる */
+:root {
+  --safe-area-inset-top: 59px;
+  --safe-area-inset-bottom: 34px;
+  --keyboard-height: 0px;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-interface);
+  font-size: 17px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+.is-phone {
+  --header: 45px;
+  --navbar-height: 80px;
+  --view-top-spacing: 0;
+  --view-bottom-spacing: 0;
+}
+.is-phone.is-floating-nav {
+  --navbar-height: 52px;
+  --view-top-spacing: calc(var(--safe-area-inset-top) + var(--header) + 8px);
+  --view-bottom-spacing: calc(var(--safe-area-inset-bottom) - var(--keyboard-height) + var(--navbar-height));
+}
+.app-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+body.is-mobile .app-container {
+  max-height: calc(100vh - var(--keyboard-height));
+}
+.horizontal-main-container {
+  flex: 1 0 0;
+  overflow: hidden;
+}
+.horizontal-main-container div:not(.view-content, .view-content *, .view-header, .view-header *) {
+  height: 100%;
+}
+.workspace-leaf-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.view-header {
+  z-index: 1;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--header);
+  padding-top: var(--safe-area-inset-top);
+}
+.is-floating-nav .view-header {
+  position: fixed;
+  inset: var(--safe-area-inset-top) 0 auto;
+  padding-top: 0;
+}
+.workspace-leaf-content .view-content {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  margin-top: var(--view-top-spacing);
+  padding: 12px 12px max(var(--safe-area-inset-bottom), 32px);
+  overflow: auto;
+}
+.mobile-navbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  height: var(--navbar-height);
+  background: var(--background-secondary-alt);
+}
+.is-floating-nav .mobile-navbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--safe-area-inset-bottom) - var(--keyboard-height) - 2px);
+  translate: -50%;
+  width: 180px;
+  border-radius: 26px;
+}
+#keyboard {
+  position: fixed;
+  inset: auto 0 0;
+  height: var(--keyboard-height);
+  background: #70747c;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 44px;
+  font: 500 15px var(--font-interface);
+  white-space: nowrap;
+}
+button:not(.clickable-icon) {
+  color: var(--text-normal);
+  background-color: var(--interactive-normal);
+  box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+}
+input[type='text'],
+input[type='search'],
+input[type='password'],
+input[type='number'] {
+  height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 44px;
+  font-size: 15px;
+}
+select {
+  height: 44px;
+}

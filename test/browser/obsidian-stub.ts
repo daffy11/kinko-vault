@@ -67,7 +67,8 @@ export class FakeApp {
   viewTypes = new Map<string, (l: WorkspaceLeaf) => ItemView>();
   leaves: WorkspaceLeaf[] = [];
   store = new Map<string, string>();
-  workspace = {
+  setting = { closed: 0, close: () => void this.setting.closed++ };
+  workspace = Object.assign(new Events(), {
     onLayoutReady: (cb: () => void) => cb(),
     getLeavesOfType: (t: string) => this.leaves.filter((l) => l.view?.getViewType() === t),
     getLeaf: () => {
@@ -76,7 +77,7 @@ export class FakeApp {
       return l;
     },
     revealLeaf: async () => undefined,
-  };
+  });
   constructor() {
     this.adapter.onChange = (type, path) => this.vault.trigger(type, { path });
   }
@@ -108,6 +109,8 @@ export class Plugin {
   app: FakeApp;
   data: unknown = null;
   commands = new Map<string, () => void>();
+  ribbon: { icon: string; title: string; click: () => void }[] = [];
+  tabs: PluginSettingTab[] = [];
   constructor(app: FakeApp) {
     this.app = app;
   }
@@ -120,8 +123,12 @@ export class Plugin {
   registerView(t: string, f: (l: WorkspaceLeaf) => ItemView): void {
     this.app.viewTypes.set(t, f);
   }
-  addSettingTab(): void {}
-  addRibbonIcon(): void {}
+  addSettingTab(tab: PluginSettingTab): void {
+    this.tabs.push(tab);
+  }
+  addRibbonIcon(icon: string, title: string, click: () => void): void {
+    this.ribbon.push({ icon, title, click });
+  }
   addCommand(c: { id: string; callback: () => void }): void {
     this.commands.set(c.id, c.callback);
   }
@@ -137,9 +144,61 @@ export class Notice {
     notices.push(m);
   }
 }
-export class PluginSettingTab {}
-export class Setting {}
-export const Platform = { isMobile: false };
+/** ファイルの右クリックや長押しで出る表 */
+export class Menu {
+  items: { title: string; icon: string; click: () => void }[] = [];
+  addItem(build: (i: object) => void): this {
+    const item = { title: '', icon: '', click: (): void => undefined };
+    this.items.push(item);
+    const api = {
+      setTitle: (t: string) => ((item.title = t), api),
+      setIcon: (t: string) => ((item.icon = t), api),
+      onClick: (f: () => void) => ((item.click = f), api),
+    };
+    build(api);
+    return this;
+  }
+}
+export class PluginSettingTab {
+  containerEl = Object.assign(document.createElement('div'), {
+    empty(this: HTMLElement) {
+      this.replaceChildren();
+    },
+  });
+  app: FakeApp;
+  constructor(app: FakeApp) {
+    this.app = app;
+  }
+}
+export class Setting {
+  private readonly el = document.createElement('div');
+  constructor(parent: HTMLElement) {
+    parent.append(this.el);
+  }
+  setName(t: string): this {
+    this.el.append(t);
+    return this;
+  }
+  setDesc(t: string): this {
+    this.el.append(t);
+    return this;
+  }
+  addText(build: (t: object) => void): this {
+    const inputEl = document.createElement('input');
+    this.el.append(inputEl);
+    const api = { inputEl, setValue: (v: string) => ((inputEl.value = v), api), onChange: () => api };
+    build(api);
+    return this;
+  }
+  addButton(build: (b: object) => void): this {
+    const b = document.createElement('button');
+    this.el.append(b);
+    const api = { setButtonText: (t: string) => ((b.textContent = t), api), setCta: () => api, onClick: (f: () => void) => ((b.onclick = f), api) };
+    build(api);
+    return this;
+  }
+}
+export const Platform = { isMobile: false, isPhone: false };
 export const setIcon = (el: HTMLElement, icon: string): void => {
   el.dataset.icon = icon;
 };

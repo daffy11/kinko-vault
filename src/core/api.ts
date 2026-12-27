@@ -65,8 +65,12 @@ export type VaultEvent =
 
 export interface SearchHit {
   itemId: Id;
-  /** 名前に一致したら null、本文なら前後の抜粋 */
+  /** 入っているフォルダー。例: 証明書/契約。最上位なら空 */
+  path: string;
+  /** 本文に一致した行の抜粋。名前やフォルダーだけに一致したら null。秘密欄の値は伏せてある */
   excerpt: string | null;
+  /** 飛び飛びの一致や、打ち間違いを補った一致 */
+  fuzzy: boolean;
 }
 
 export interface BlobHandle {
@@ -131,7 +135,11 @@ export interface KinkoService {
     how: { keep: Id } | { text: string } | { both: true },
   ): Promise<void>;
 
-  search(query: string, signal?: AbortSignal): Promise<SearchHit[]>;
+  /**
+   * 名前・フォルダー・本文から探す。空白で区切った語を全部含む項目を、近い順に返す。
+   * 索引はメモリにだけ作り、lock() で捨てる。本文を読み終わるまでは、途中の結果と残りの件数を onPartial へ渡す。
+   */
+  search(query: string, signal?: AbortSignal, onPartial?: (hits: SearchHit[], left: number) => void): Promise<SearchHit[]>;
   /** 同期で届いた変更を読み直す */
   refresh(): Promise<void>;
 

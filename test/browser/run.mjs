@@ -55,6 +55,35 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
       await p.activate();
       if (p.service.phase() !== 'absent') throw new Error(p.service.phase());
     }));
+  await step('入口: リボン・設定の中のボタン・ファイルの長押しから、金庫だけを開く', () =>
+    page.evaluate(async () => {
+      const wait = () => new Promise((r) => setTimeout(r, 20));
+      const close = () => app.leaves.splice(0).forEach((l) => (void l.view.onClose(), l.view.contentEl.remove()));
+      const check = async (label, press) => {
+        close();
+        press();
+        await wait();
+        if (app.leaves.length !== 1 || !app.leaves[0].view.contentEl.querySelector('.kinko-auth-card')) throw new Error(`${label} で開かない`);
+        press();
+        await wait();
+        if (app.leaves.length !== 1) throw new Error(`${label} を 2 度押すと、2 つ開く`);
+      };
+      const [icon, ...more] = plugin.ribbon;
+      if (more.length || icon.icon !== 'vault' || icon.title !== '金庫を開く') throw new Error(JSON.stringify(plugin.ribbon));
+      await check('リボン', icon.click);
+      const [tab] = plugin.tabs;
+      tab.display();
+      const button = tab.containerEl.querySelector('button');
+      if (button.textContent !== '金庫を開く') throw new Error('設定の先頭に無い');
+      await check('設定', () => button.click());
+      if (app.setting.closed !== 2) throw new Error('設定の画面を閉じていない');
+      const touched = [];
+      const menu = new Menu();
+      app.workspace.trigger('file-menu', menu, new Proxy({}, { get: (_, k) => touched.push(k) }));
+      if (menu.items.map((i) => i.title).join() !== '金庫を開く') throw new Error('長押しの表に無い');
+      await check('長押し', menu.items[0].click);
+      if (touched.length) throw new Error('選んだファイルを見ている');
+    }));
   await step('Worker で Argon2id 64 MiB を計算して作成する', async () => {
     const r = await page.evaluate(async () => {
       const made = [];
@@ -195,6 +224,39 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
     const heads = await page.evaluate(() => Promise.all(plugin.service.revisions(id).filter((r) => r.head).map((r) => plugin.service.readText(id, r.revId))));
     assert.deepEqual(heads.sort(), ['PLAIN 別端末の新しい版 編集2', 'PLAIN 枝分かれした版'].sort());
     assert.ok(await page.evaluate(() => !notices.some((n) => n.includes('PLAIN'))), '通知に名前が出た');
+  });
+  await step('検索欄で探し、索引はどこにも書かず、ロックで画面とメモリから消す', async () => {
+    const plain = () =>
+      page.evaluate(() => {
+        const disk = [...app.adapter.files].map(([k, v]) => k + new TextDecoder('latin1').decode(v)).join();
+        const kept = [...app.store].join() + JSON.stringify(plugin.data) + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage });
+        return /PLAIN|plain|KENSAKU|kensaku/.test(disk + kept);
+      });
+    await page.evaluate(async () => {
+      await plugin.service.createFile(dir, 'メモ.md', null, new TextEncoder().encode('一行目\nKENSAKU の本文'));
+    });
+    const before = await page.evaluate(() => app.adapter.files.size);
+    const rows = async (q) => {
+      await page.fill('.kinko-search-input', q);
+      await page.waitForTimeout(350);
+      return page.locator('.kinko-tree-row').evaluateAll((all) => all.map((r) => r.querySelector('.kinko-tree-textcol').innerText.split('\n').join('|')));
+    };
+    assert.deepEqual(await rows('ｋｅｎｓａｋｕ　plainname'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
+    assert.deepEqual(await rows('kensauk'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
+    assert.equal(await page.textContent('.kinko-search-divider'), '近い候補');
+    assert.deepEqual(await rows('kensaku 無い語'), []);
+    assert.deepEqual(await rows('kensaku'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
+    assert.equal(await page.evaluate(() => app.adapter.files.size), before, '検索でファイルが増えた');
+    assert.equal(await plain(), false, '平文がディスクか保存領域に残った');
+    const index = await page.evaluateHandle(() => plugin.service.s.index);
+    assert.ok(await index.evaluate((x) => x.docs.size > 0));
+    await page.click('.kinko-btn-lock');
+    await page.waitForFunction(() => plugin.service.phase() === 'locked');
+    assert.equal(await index.evaluate((x) => x.docs.size), 0, 'ロックしても索引が残った');
+    const left = /.{0,60}(PLAIN|[Kk][Ee][Nn][Ss][Aa][Uu]?[Kk][Uu]).{0,60}/.exec(await page.content());
+    assert.equal(left?.[0], undefined, 'DOM に平文が残った');
+    assert.equal(await plain(), false);
+    await page.evaluate(() => plugin.service.unlock('correct horse battery staple'));
   });
   await step('終了すると、鍵と画面を捨てる', () =>
     page.evaluate(async () => {

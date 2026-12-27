@@ -1,0 +1,56 @@
+/* 確認用の配色。Obsidian の変数名に、自前の色を入れた物 */
+:root.theme-light {
+  --background-primary: #ffffff;
+  --background-secondary: #f5f6f8;
+  --background-secondary-alt: #e9ecf1;
+  --background-modifier-border: #dcdfe6;
+  --background-modifier-hover: rgba(0, 0, 0, 0.055);
+  --background-modifier-form-field: #ffffff;
+  --text-normal: #1e2229;
+  --text-muted: #5a6270;
+  --text-faint: #8c94a3;
+  --text-on-accent: #ffffff;
+  --text-error: #d13447;
+  --text-warning: #b86e00;
+  --text-success: #1b834d;
+  --text-selection: rgba(91, 110, 225, 0.22);
+  --interactive-accent: #5264d8;
+  --interactive-accent-hover: #4152c2;
+  --interactive-normal: #ffffff;
+  --interactive-hover: #eef0f5;
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --font-interface: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-text: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-monospace: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+:root.theme-dark {
+  --background-primary: #1e1f24;
+  --background-secondary: #16171b;
+  --background-secondary-alt: #262830;
+  --background-modifier-border: #333642;
+  --background-modifier-hover: rgba(255, 255, 255, 0.07);
+  --background-modifier-form-field: #252730;
+  --text-normal: #e6e8ef;
+  --text-muted: #a2a8b8;
+  --text-faint: #707788;
+  --text-on-accent: #ffffff;
+  --text-error: #f26b7a;
+  --text-warning: #e5a93c;
+  --text-success: #4cc38a;
+  --text-selection: rgba(126, 144, 245, 0.28);
+  --interactive-accent: #6c7ef0;
+  --interactive-accent-hover: #7e8ef5;
+  --interactive-normal: #262830;
+  --interactive-hover: #30333e;
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --font-interface: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-text: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-monospace: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}

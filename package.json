@@ -1,6 +1,6 @@
 {
   "name": "kinko-vault",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Encrypted safe inside an Obsidian vault for notes, images, PDFs and any other file.",
   "license": "MIT",
@@ -14,7 +14,8 @@
     "vectors": "node tools/make-vectors.ts",
     "harness": "node dev/harness/serve.mjs",
     "version": "node tools/version-bump.mjs && git add manifest.json versions.json",
-    "test:browser": "node test/browser/run.mjs"
+    "test:browser": "node test/browser/run.mjs",
+    "test:phone": "node dev/harness/phone.mjs"
   },
   "engines": {
     "node": ">=24.7"

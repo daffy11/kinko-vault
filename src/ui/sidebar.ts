@@ -24,6 +24,9 @@ export interface SidebarCallbacks {
   onRestoreItem(item: ItemInfo): Promise<void>;
 }
 
+/** 検索結果を一度に並べる数。全部を並べると、件数の多い金庫で入力が重くなる */
+const MAX_ROWS = 200;
+
 export interface SidebarHandle {
   refresh(): void;
   setSelectedItem(id: Id | null): void;
@@ -48,7 +51,8 @@ export function mountSidebar(
   let showTrash = false;
   let searchQuery = '';
   let searchHits: SearchHit[] | null = null;
-  let searchPending = false;
+  /** まだ本文を読んでいない件数。null は、探し始める前 */
+  let searchLeft: number | null = null;
   let searchTimer: number | null = null;
   let searchAbort: AbortController | null = null;
 
@@ -62,8 +66,13 @@ export function mountSidebar(
   host.setIcon(searchIcon, 'search');
   const searchInput = el('input', 'kinko-search-input');
   searchInput.type = 'search';
-  searchInput.placeholder = '名前や本文を検索…';
-  searchInput.setAttribute('aria-label', '名前や本文を検索');
+  searchInput.placeholder = '名前・フォルダー・本文を検索';
+  searchInput.setAttribute('aria-label', '名前・フォルダー・本文を検索（空白で区切ると、全部を含む物に絞れます）');
+  searchInput.enterKeyHint = 'search';
+  searchInput.autocomplete = 'off';
+  searchInput.setAttribute('autocapitalize', 'off');
+  searchInput.setAttribute('autocorrect', 'off');
+  searchInput.spellcheck = false;
   const clearSearchBtn = el('button', 'kinko-icon-btn kinko-search-clear');
   clearSearchBtn.type = 'button';
   clearSearchBtn.setAttribute('aria-label', '検索をクリア');
@@ -129,6 +138,11 @@ export function mountSidebar(
   targetResetBtn.hidden = true;
   targetBar.append(targetLabel, targetResetBtn);
 
+  // 検索の件数と、本文を読んでいる途中かどうか。探している間は同じ場所に出し続ける
+  const searchStatus = el('div', 'kinko-search-status');
+  searchStatus.setAttribute('role', 'status');
+  searchStatus.hidden = true;
+
   // 一覧本体（ドラッグ＆ドロップ対応）
   const listArea = el('div', 'kinko-tree-area');
   listArea.setAttribute('role', 'tree');
@@ -139,8 +153,8 @@ export function mountSidebar(
   const dropText = el('span', '', 'ここにドロップして金庫へ取り込む');
   dropBanner.append(dropText);
 
-  root.append(searchWrap, actionsBar, subBar, targetBar, listArea, dropBanner);
-  container.append(root);
+  root.append(searchWrap, actionsBar, subBar, targetBar, searchStatus, listArea);
+  container.append(root, dropBanner);
 
   function isStale(): boolean {
     return destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
@@ -200,34 +214,39 @@ export function mountSidebar(
 
   function renderList(): void {
     if (isStale()) return;
-    const prevScrollTop = listArea.scrollTop;
+    // 広い画面では一覧だけ、狭い画面では欄ごと送る
+    const scrolled = [listArea, root].map((e) => [e, e.scrollTop] as const);
     clearEl(listArea);
     updateTargetBar();
+    const searching = searchQuery.trim().length > 0 && !showTrash;
+    root.classList.toggle('kinko-is-searching', searching);
+    searchStatus.hidden = !searching;
 
     const trashItems = service.trash();
     trashTab.textContent = `ごみ箱 (${trashItems.length})`;
 
     const restoreScroll = () => {
-      listArea.scrollTop = prevScrollTop;
+      for (const [e, top] of scrolled) e.scrollTop = top;
     };
 
     // 検索結果モード
-    if (searchQuery.trim().length > 0 && !showTrash) {
-      if (searchPending && searchHits === null) {
-        listArea.append(el('div', 'kinko-empty-inline', '検索しています…'));
-        restoreScroll();
-        return;
-      }
+    if (searching) {
       const hits = searchHits ?? [];
-      if (hits.length === 0) {
+      const more = hits.length > MAX_ROWS ? `（近い順に ${MAX_ROWS} 件を表示）` : '';
+      const reading = searchLeft ? ` ・ 本文を確認中（残り ${searchLeft} 件）` : '';
+      searchStatus.textContent = searchHits === null ? '検索しています…' : `${hits.length} 件${more}${reading}`;
+      if (searchHits !== null && hits.length === 0 && !searchLeft) {
         listArea.append(el('div', 'kinko-empty-inline', '一致する項目はありません。'));
-        restoreScroll();
-        return;
       }
-      for (const hit of hits) {
+      let fuzzy = false;
+      for (const hit of hits.slice(0, MAX_ROWS)) {
         const item = service.item(hit.itemId);
         if (!item) continue;
-        listArea.append(buildItemRow(item, 0, hit.excerpt, false));
+        if (hit.fuzzy && !fuzzy) {
+          fuzzy = true;
+          listArea.append(el('div', 'kinko-search-divider', '近い候補'));
+        }
+        listArea.append(buildItemRow(item, 0, hit, false));
       }
       restoreScroll();
       return;
@@ -289,7 +308,7 @@ export function mountSidebar(
   function buildItemRow(
     item: ItemInfo,
     depth: number,
-    excerpt: string | null,
+    hit: SearchHit | null,
     isTree: boolean,
   ): HTMLElement {
     const row = el('div', 'kinko-tree-row');
@@ -323,9 +342,11 @@ export function mountSidebar(
     const nameLine = el('span', 'kinko-tree-name', item.name);
     textCol.append(nameLine);
 
-    if (excerpt) {
-      const exc = el('span', 'kinko-tree-excerpt', excerpt);
-      textCol.append(exc);
+    if (hit?.path) {
+      textCol.append(el('span', 'kinko-tree-path', hit.path.replaceAll('/', ' › ')));
+    }
+    if (hit?.excerpt) {
+      textCol.append(el('span', 'kinko-tree-excerpt', hit.excerpt));
     }
 
     // 状態印（分岐・迷子・同期待ち）
@@ -347,7 +368,14 @@ export function mountSidebar(
     mainBtn.append(ico, textCol);
 
     mainBtn.addEventListener('click', () => {
-      if (item.kind === 'folder') {
+      if (item.kind === 'folder' && !isTree) {
+        // 検索結果のフォルダーは、検索をやめて一覧の中の場所を開く
+        for (let f: ItemInfo | null = item; f; f = f.parentId ? service.item(f.parentId) : null) expandedFolders.add(f.id);
+        activeFolderId = item.id;
+        searchInput.value = '';
+        triggerSearch('');
+        listArea.querySelector(`[data-item-id="${item.id}"]`)?.scrollIntoView({ block: 'center' });
+      } else if (item.kind === 'folder') {
         if (expandedFolders.has(item.id)) {
           expandedFolders.delete(item.id);
         } else {
@@ -440,6 +468,7 @@ export function mountSidebar(
   function triggerSearch(q: string, keepExistingResults = false): void {
     searchQuery = q;
     clearSearchBtn.hidden = q.length === 0;
+    if (!keepExistingResults) listArea.scrollTop = root.scrollTop = 0;
     if (searchTimer !== null) {
       window.clearTimeout(searchTimer);
       searchTimer = null;
@@ -452,7 +481,7 @@ export function mountSidebar(
     const trimmed = q.trim();
     if (trimmed.length === 0) {
       searchHits = null;
-      searchPending = false;
+      searchLeft = null;
       renderList();
       return;
     }
@@ -466,7 +495,6 @@ export function mountSidebar(
     }
 
     if (!keepExistingResults && searchHits === null) {
-      searchPending = true;
       renderList();
     }
 
@@ -477,14 +505,17 @@ export function mountSidebar(
       const ac = new AbortController();
       searchAbort = ac;
       try {
-        const hits = await service.search(trimmed, ac.signal);
-        if (isStale() || ac.signal.aborted) return;
-        searchHits = hits;
-        searchPending = false;
-        renderList();
+        const show = (hits: SearchHit[], left: number | null): void => {
+          if (isStale() || ac.signal.aborted) return;
+          searchHits = hits;
+          searchLeft = left;
+          renderList();
+        };
+        show(await service.search(trimmed, ac.signal, show), null);
       } catch (err) {
         if (isStale() || ac.signal.aborted) return;
-        searchPending = false;
+        searchHits ??= [];
+        searchLeft = null;
         host.notice(getErrorMessage(err, '検索に失敗しました。'));
         renderList();
       }
@@ -493,6 +524,10 @@ export function mountSidebar(
 
   searchInput.addEventListener('input', () => {
     triggerSearch(searchInput.value);
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    // スマホでは、Enter でキーボードを閉じて結果を見せる。日本語の変換を確定する Enter は除く（Safari は 229 で知らせる）
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && host.mobile) searchInput.blur();
   });
   clearSearchBtn.addEventListener('click', () => {
     searchInput.value = '';
@@ -633,6 +668,7 @@ export function mountSidebar(
       }
       searchQuery = '';
       searchHits = null;
+      searchInput.value = '';
       expandedFolders.clear();
       clearEl(container);
     },

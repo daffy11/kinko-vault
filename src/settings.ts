@@ -1,4 +1,4 @@
-import { PluginSettingTab, Setting, normalizePath, type App } from 'obsidian';
+import { Platform, PluginSettingTab, Setting, normalizePath, type App } from 'obsidian';
 import type KinkoPlugin from './main.ts';
 
 export interface KinkoSettings {
@@ -20,6 +20,24 @@ export class KinkoSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     const s = this.plugin.settings;
     containerEl.empty();
+
+    new Setting(containerEl)
+      .setName('金庫を開く')
+      .setDesc(
+        Platform.isPhone
+          ? '画面の下の「☰」を押して出る「金庫を開く」や、ファイルの長押しからも開けます。'
+          : '左端の金庫のアイコンや、ファイルの右クリックからも開けます。',
+      )
+      .addButton((b) =>
+        b
+          .setButtonText('金庫を開く')
+          .setCta()
+          .onClick(() => {
+            // 設定の画面を閉じないと、開いた金庫が後ろに隠れる（公開の型には無いので、無くても動くようにする）
+            (this.app as App & { setting?: { close?(): void } }).setting?.close?.();
+            void this.plugin.activate();
+          }),
+      );
 
     let folder = s.folder;
     new Setting(containerEl)
