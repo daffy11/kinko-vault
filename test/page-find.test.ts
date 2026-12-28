@@ -30,6 +30,10 @@ test('ページ内検索: 「そのまま」を必ず先に、「近い」を後
   assert.deepEqual(found(['申込の控え', '申し込みの控え'], '申し込み'), ['1:申し込み', '0~申込']);
   assert.deepEqual(found(['パスワート', 'パスワード'], 'パスワード'), ['1:パスワード', '0~パスワート']);
   assert.deepEqual(found(['passwrod と password'], 'password'), ['0:password', '0~passwrod']);
+  // 打ち間違いは、語の途中で切らずに、語の全部を囲む
+  assert.deepEqual(found(['合言葉は あらあはま です'], 'あらはま'), ['0~あらあはま']);
+  assert.deepEqual(found(['合言葉は あらあはま です'], 'あらああはま'), ['0~あらあはま']);
+  assert.deepEqual(found(['the github page'], 'gihtub'), ['0~github']);
 });
 
 test('ページ内検索: 読みがな・変換ミス・話し言葉でも当たる', () => {

@@ -112,8 +112,7 @@ export function createFindBar(
     timer = window.setTimeout(() => run(move), WAIT_MS);
   }
   function show(): void {
-    const hit = hits[now];
-    if (hit) target?.show(hit);
+    target?.show(hits[now] ?? null);
   }
   function step(by: 1 | -1): void {
     if (root.hidden) return open();

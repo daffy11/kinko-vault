@@ -26,8 +26,8 @@ export interface FindTarget {
   lines(): FindLine[];
   /** 当たりを全部塗る。now は、いま見せている物の番号（無ければ -1） */
   paint(hits: PageHit[], now: number): void;
-  /** その当たりを、見える所へ送る */
-  show(hit: PageHit): void;
+  /** その当たりを、見える所へ送る。null でも、上の端で切れた行は戻す */
+  show(hit: PageHit | null): void;
   /** いま見えている先頭の行 */
   top(): number;
   /** 印を消す。hit があれば、そこから書き始められるようにする */
@@ -114,11 +114,13 @@ function bestRange(text: string, term: string, from: number, to: number): Range 
     const c = [i];
     const b = [0];
     for (let j = 1; j <= w.length; j++) {
+      // 同じ手数なら、前から始まる方を取る
+      const better = (n: number, from: number): boolean => n < least || (n === least && from < at);
       const same = term[i - 1] === w[j - 1];
       let [least, at] = [cost[j - 1]! + (same ? 0 : 1), begin[j - 1]!];
-      if (cost[j]! + 1 < least) [least, at] = [cost[j]! + 1, begin[j]!];
-      if (c[j - 1]! + 1 < least) [least, at] = [c[j - 1]! + 1, b[j - 1]!];
-      if (before && j > 1 && term[i - 1] === w[j - 2] && term[i - 2] === w[j - 1] && before.cost[j - 2]! + 1 < least) [least, at] = [before.cost[j - 2]! + 1, before.begin[j - 2]!];
+      if (better(cost[j]! + 1, begin[j]!)) [least, at] = [cost[j]! + 1, begin[j]!];
+      if (better(c[j - 1]! + 1, b[j - 1]!)) [least, at] = [c[j - 1]! + 1, b[j - 1]!];
+      if (before && j > 1 && term[i - 1] === w[j - 2] && term[i - 2] === w[j - 1] && better(before.cost[j - 2]! + 1, before.begin[j - 2]!)) [least, at] = [before.cost[j - 2]! + 1, before.begin[j - 2]!];
       c.push(least);
       b.push(at);
     }
@@ -126,8 +128,10 @@ function bestRange(text: string, term: string, from: number, to: number): Range 
     [cost, begin] = [c, b];
   }
   let end = 1;
-  const off = (j: number): number => Math.abs(j - begin[j]! - term.length);
-  for (let j = 2; j <= w.length; j++) if (cost[j]! < cost[end]! || (cost[j] === cost[end] && off(j) < off(end))) end = j;
+  const size = (j: number): number => j - begin[j]!;
+  const off = (j: number): number => Math.abs(size(j) - term.length);
+  // 同じ近さなら、語の途中で切れないように、長い方を取る
+  for (let j = 2; j <= w.length; j++) if (cost[j]! < cost[end]! || (cost[j] === cost[end] && (off(j) < off(end) || (off(j) === off(end) && size(j) > size(end))))) end = j;
   return [from + begin[end]!, from + end];
 }
 

@@ -5,7 +5,7 @@ import { StateEffect, StateField, type EditorState, type Extension } from '@code
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { FindLine, FindTarget, PageHit } from '../core/page-find.ts';
 import { secretLines } from '../core/search.ts';
-import { inView, markRow, seenArea, valueStart } from './find-read.ts';
+import { inView, markRow, seenArea, uncut, valueStart } from './find-read.ts';
 
 interface Marks {
   hits: PageHit[];
@@ -39,7 +39,8 @@ const field = StateField.define<DecorationSet>({
     }
     return next;
   },
-  provide: (f) => EditorView.decorations.from(f),
+  // いちばん外側に付ける。内側だと、タグや太字などの境目で部品が割れて、枠も割れる。古い Obsidian には、この口が無い
+  provide: (f) => ((EditorView.outerDecorations as typeof EditorView.outerDecorations | undefined) ?? EditorView.decorations).from(f),
 });
 
 /** 伏せたカードの行を囲む。カードは、画面の外へ出ると作り直されるので、見えるたびに付け直す */
@@ -116,21 +117,20 @@ export function editorFind({ view, hidden, uncover }: EditorFindOptions): FindTa
     },
     show(hit) {
       const v = view();
-      const at = range(hit);
-      if (!at) return;
+      const at = hit && range(hit);
+      if (!at) return uncut(v.scrollDOM);
       const card = hidden(at.from);
       uncover?.(card ? null : at);
       const now = card ? null : v.coordsAtPos(at.from);
-      if (now && inView(now, seenArea(v.scrollDOM))) return;
-      v.dispatch({ effects: EditorView.scrollIntoView(at.from, { y: 'center' }) });
-      if (!card) return;
-      // カードは 1 つの塊として扱われるので、送った後で、その行まで寄せる
+      if (!now || !inView(now, seenArea(v.scrollDOM))) v.dispatch({ effects: EditorView.scrollIntoView(at.from, { y: 'center' }) });
+      // 送った後で、カードは中の行まで寄せ、上の端で切れた行を戻す。カードは 1 つの塊として扱われるため
       const win = v.dom.ownerDocument.defaultView!;
       win.requestAnimationFrame(() =>
         win.requestAnimationFrame(() => {
           const row = v.contentDOM.querySelector('.kinko-secret-row.kinko-is-now')?.getBoundingClientRect();
           const box = seenArea(v.scrollDOM);
           if (row && (row.top < box.top + 8 || row.bottom > box.bottom - 8)) v.scrollDOM.scrollTop += row.top + row.height / 2 - (box.top + box.height / 2);
+          uncut(v.scrollDOM, v.contentDOM.querySelector('.kinko-is-now')?.getBoundingClientRect());
         }),
       );
     },

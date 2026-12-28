@@ -903,23 +903,50 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   padding-inline-start: 6px;
   border-inline-start: 1px solid var(--background-modifier-border);
 }
-/* 当たり。いま見ている物は、線で囲む。近いだけの物は、薄い色と点線で分ける */
+/* 当たり。いま見ている物は、線で囲む。近いだけの物は、薄い色と下線で分ける。
+   破線や点線は、iPhone の細かい画面では、途切れた枠に見えるので使わない */
 .kinko-root .kinko-found {
-  border-radius: 2px;
+  --kinko-frame: var(--text-accent, var(--interactive-accent));
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   background: var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4)));
 }
 .kinko-root .kinko-found.kinko-is-near {
   background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 30%, transparent);
-  text-decoration: underline dotted 1.5px;
-  text-underline-offset: 2px;
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--kinko-frame) 55%, transparent);
 }
 .kinko-root .kinko-found.kinko-is-now {
-  box-shadow: 0 0 0 2px var(--text-accent, var(--interactive-accent));
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--kinko-frame);
 }
-.kinko-root .kinko-found.kinko-is-near.kinko-is-now {
+/* 太字などをまたぐ当たりは、部品が分かれる。つなぎ目に線を引かず、1 つの枠に見せる */
+.kinko-root .kinko-found.kinko-goes-on {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.kinko-root .kinko-found.kinko-goes-back {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.kinko-root .kinko-found.kinko-is-now:is(.kinko-goes-on, .kinko-goes-back) {
+  box-shadow: 0 -2px 0 var(--kinko-frame), 0 2px 0 var(--kinko-frame);
+}
+.kinko-root .kinko-found.kinko-is-now.kinko-goes-on:not(.kinko-goes-back) {
+  box-shadow: 0 -2px 0 var(--kinko-frame), 0 2px 0 var(--kinko-frame), -2px 0 0 var(--kinko-frame), -2px -2px 0 var(--kinko-frame), -2px 2px 0 var(--kinko-frame);
+}
+.kinko-root .kinko-found.kinko-is-now.kinko-goes-back:not(.kinko-goes-on) {
+  box-shadow: 0 -2px 0 var(--kinko-frame), 0 2px 0 var(--kinko-frame), 2px 0 0 var(--kinko-frame), 2px -2px 0 var(--kinko-frame), 2px 2px 0 var(--kinko-frame);
+}
+/* 中のコードやタグの背景が、当たりの色と枠にかぶらないようにする。本体の指定が強いので、クラスを重ねる */
+.kinko-root .kinko-obsidian-editor .kinko-found.kinko-found :is(.cm-inline-code.cm-inline-code, .cm-hashtag.cm-hashtag) {
+  background-color: transparent;
+}
+/* 本体の印は、隠れた記号を見せるためだけに借りている。枠は、こちらの 1 本だけにする */
+.kinko-root .kinko-obsidian-editor .cm-s-obsidian span.obsidian-search-match-highlight {
   box-shadow: none;
-  outline: 2px dashed var(--text-accent, var(--interactive-accent));
-  outline-offset: 1px;
+  mix-blend-mode: normal;
 }
 .kinko-root .kinko-secret-row.kinko-found-row {
   background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 45%, transparent);
@@ -933,11 +960,6 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-root .kinko-secret-row.kinko-found-row.kinko-is-near {
   background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 22%, transparent);
-}
-.kinko-root .kinko-secret-row.kinko-found-row.kinko-is-near.kinko-is-now {
-  box-shadow: none;
-  outline: 2px dashed var(--text-accent, var(--interactive-accent));
-  outline-offset: -2px;
 }
 .kinko-root .kinko-read {
   flex: 1 1 0;

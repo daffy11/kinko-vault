@@ -618,7 +618,7 @@ async function run(name) {
       globalThis.plugin = new KinkoPlugin(app);
       await plugin.onload();
       await plugin.service.create('correct horse battery staple');
-      const body = ['# 控え', '', 'サーバの設定と、サーバーの設定', '', '```secret', '合言葉: HIMITSU-9921', '', 'サーバの鍵: 別の値', '```', '', ...Array.from({ length: 80 }, (_, i) => `${i} 行目`), '', '最後のKENSAKU と kensaku'];
+      const body = ['# 控え', '', 'サーバの設定と、サーバーの設定', '', '合わせて **強く** 見せる', '', '```secret', '合言葉: HIMITSU-9921', '', 'サーバの鍵: 別の値', '```', '', ...Array.from({ length: 80 }, (_, i) => `${i} 行目`), '', '最後のKENSAKU と kensaku'];
       globalThis.id = await plugin.service.createFile(null, '控え.md', null, new TextEncoder().encode(body.join('\n')));
       await plugin.openItem(id);
       // 本体の app.css の代わりに、画面の高さを決める
@@ -710,6 +710,14 @@ async function run(name) {
       assert.equal((await bar())[0].endsWith('/ 2'), true);
     }
 
+    // 太字をまたぐ当たりは、つなぎ目の無い 1 つの枠にする。閉じると、元の文に戻る
+    await page.evaluate(() => app.active.view.scope.keys.get('Mod+e')());
+    await page.waitForSelector('.kinko-tab .kinko-read .kinko-secret');
+    await type('合わせて 強く 見せる', '1 / 1');
+    assert.deepEqual(await page.locator('.kinko-is-now').evaluateAll((all) => all.map((e) => [e.textContent, e.classList.contains('kinko-goes-back'), e.classList.contains('kinko-goes-on')])), [['合わせて ', false, true], ['強く', true, true], [' 見せる', true, false]]);
+    await type('kensaku', '1 / 2');
+    await page.evaluate(() => app.active.view.scope.keys.get('Mod+e')());
+    await page.waitForSelector('.kinko-tab .cm-content .kinko-found');
     // 書き足すと、数え直す。検索の印は、本文に混ざらない
     await page.click('.kinko-tab .cm-content');
     await page.keyboard.press('Control+End');

@@ -185,6 +185,8 @@ const SCREENS = [
   ['58 タブ・ページ内検索・分岐', 'tab:demo', async (p) => (await open(p, '共同編集メモ.md'), await p.waitForSelector('.kinko-tab .kinko-notice-warn:visible'), await pageFind(p, '端末', '1 / 1'))],
   ['59 タブ・ページ内検索・本体の編集欄', 'native:demo', async (p) => (await p.waitForSelector('.kinko-tab .kinko-obsidian-editor .kinko-secret'), await pageFind(p, 'obsidian', '1 / 1'))],
   ['60 タブ・ページ内検索・本体の編集欄・秘密の行', 'native:demo', (p) => pageFind(p, 'demo-token', '1 / 1')],
+  ['61 タブ・ページ内検索・本体の編集欄・タグ', 'native:demo', (p) => pageFind(p, '#銀行', '1 / 1')],
+  ['62 ページ内検索・閲覧・タグ', 'demo', async (p) => (await read(p, 'アカウントと秘密メモ.md'), await pageFind(p, '#銀行 #認証', '1 / 1'))],
   ['24 設定と警告', 'reencrypt', async (p) => (await p.evaluate(() => window.__kinkoHarness.openSettings()), await p.waitForSelector('.kinko-callout-warn'))],
 ];
 
@@ -290,6 +292,22 @@ function foundSeen() {
   if (!now) return [...bad, 'いまの当たりに、印が無い'];
   const bottom = Math.min(box('.view-content').bottom, box('.mobile-navbar').top > bar.top ? box('.mobile-navbar').top : Infinity, box('#keyboard').height ? box('#keyboard').top : Infinity);
   if (now.top < bar.bottom - 1 || now.bottom > bottom + 1) bad.push(`いまの当たりが見えない（${Math.round(now.top)}〜${Math.round(now.bottom)}、見えるのは ${Math.round(bar.bottom)}〜${Math.round(bottom)}）`);
+  // 枠は、途切れず、1 つにつながっている
+  const parts = [...document.querySelectorAll('.kinko-is-now:not(.kinko-secret-row)')];
+  for (const [i, e] of parts.entries()) {
+    const s = getComputedStyle(e);
+    if (s.outlineStyle !== 'none' || s.textDecorationStyle !== 'solid' || s.boxShadow === 'none') bad.push(`枠が 1 本の線になっていない（${s.outlineStyle}・${s.textDecorationStyle}・${s.boxShadow}）`);
+    if (e.classList.contains('kinko-goes-back') !== i > 0 || e.classList.contains('kinko-goes-on') !== i < parts.length - 1) bad.push(`枠が ${parts.length} つに割れている`);
+  }
+  // 帯のすぐ下で、文字の行が切れていない
+  const scroller = [...document.querySelectorAll('.kinko-read, .cm-scroller')].find((e) => e.checkVisibility());
+  const edge = scroller.getBoundingClientRect().top;
+  const words = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (words.nextNode()) {
+    range.selectNodeContents(words.currentNode);
+    for (const r of range.getClientRects()) if (r.width && r.height < 64 && r.top < edge - 1 && r.bottom > edge + 1.5 && !words.currentNode.parentElement.closest('.kinko-secret, .kinko-embed-note')) bad.push(`帯のすぐ下で「${words.currentNode.data.trim().slice(0, 12)}」が切れている（${Math.round(edge - r.top)}px）`);
+  }
   return bad;
 }
 
