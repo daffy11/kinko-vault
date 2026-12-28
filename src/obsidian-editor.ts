@@ -10,7 +10,7 @@ import MarkdownIt from 'markdown-it';
 import { Component, EditorSuggest, MarkdownPreviewRenderer, MarkdownPreviewView, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo, type Plugin } from 'obsidian';
 import type { EditorOptions, MenuEntry, NoteEditor } from './core/api.ts';
 import { editorFind, findMarks } from './ui/find-marks.ts';
-import { secretCards } from './ui/secret-cards.ts';
+import { putText, secretCards } from './ui/secret-cards.ts';
 import { forgetTyping } from './ui/types.ts';
 
 interface CmView {
@@ -516,6 +516,8 @@ export function obsidianEditor(plugin: Plugin, menu: (ev: MouseEvent, entries: M
         if (ed.cm.hasFocus) ed.cm.dispatch({ selection: ed.cm.state.selection, scrollIntoView: true });
       },
       insertSecret,
+      cursor: () => ed.cm.state.selection.main.head,
+      put: (edit) => putText(ed.cm as unknown as EditorView, edit),
       find: editorFind({
         view: () => ed.cm as unknown as EditorView,
         hidden: (at) => cards.hidden((ed.cm as unknown as EditorView).state, at),

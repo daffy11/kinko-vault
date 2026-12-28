@@ -1993,6 +1993,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 /* いまの画面の上に、小さく出す。キーボードと、iPhone の右上のボタンに隠れないよう、上に寄せる */
 /* 題と閉じるボタンは動かさず、中身だけを送る */
 .kinko-sheet.modal {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2327,4 +2328,224 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   .kinko-root:not(.kinko-is-mobile) :is(.kinko-row, .kinko-hit):not(:hover, :focus-within, [aria-selected='true']) .kinko-row-more {
     opacity: 0;
   }
+}
+
+/* ---- 秘密の値の欄: 2 段階認証の番号・サイトを開く・未入力 ---- */
+
+.kinko-root .kinko-otp {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.kinko-root code.kinko-otp-code {
+  padding: 0;
+  background: none;
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.kinko-root .kinko-otp-left {
+  min-width: 62px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kinko-root .kinko-otp-left.kinko-is-soon {
+  color: var(--text-warning);
+}
+.kinko-root .kinko-secret-row button:disabled {
+  opacity: 0.4;
+}
+
+/* ---- パスワードを作る窓 ---- */
+
+.kinko-root .kinko-maker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kinko-root .kinko-maker-made {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 52px;
+  padding: 8px 6px 8px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+/* 長さを変えても、下のつまみが指の下から逃げないように、いちばん長い時の高さを取っておく */
+.kinko-root code.kinko-maker-value {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: calc(1.4em * 3);
+  padding: 0;
+  background: none;
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 16px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.kinko-root .kinko-maker-made .kinko-icon-btn {
+  flex: none;
+}
+.kinko-root .kinko-maker-strength {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+.kinko-root .kinko-maker-bars {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  flex: 1 1 auto;
+  height: 6px;
+}
+.kinko-root .kinko-maker-bars span {
+  border-radius: 3px;
+  background: var(--background-modifier-border);
+}
+.kinko-root .kinko-maker-strength[data-level='1'] .kinko-maker-bars span:nth-child(-n + 1) {
+  background: var(--text-error);
+}
+.kinko-root .kinko-maker-strength[data-level='2'] .kinko-maker-bars span:nth-child(-n + 2) {
+  background: var(--text-warning);
+}
+.kinko-root .kinko-maker-strength[data-level='3'] .kinko-maker-bars span:nth-child(-n + 3),
+.kinko-root .kinko-maker-strength[data-level='4'] .kinko-maker-bars span:nth-child(-n + 4) {
+  background: var(--text-success);
+}
+.kinko-root .kinko-maker-level {
+  min-width: 66px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+.kinko-root .kinko-maker-kinds {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: -6px;
+}
+.kinko-root .kinko-maker-kinds .kinko-btn {
+  font-size: 13px;
+}
+.kinko-root .kinko-maker-kinds .kinko-btn[aria-checked='true'] {
+  border-color: var(--interactive-accent);
+  background: var(--kinko-tint);
+  color: var(--text-accent, var(--interactive-accent));
+}
+.kinko-root .kinko-maker-size {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.kinko-root .kinko-maker-count {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* 見た目は細い線のまま、触れる所だけを上下に広げる */
+.kinko-root input.kinko-maker-range {
+  box-sizing: content-box;
+  width: 100%;
+  height: var(--slider-track-height, 4px);
+  margin: -12px 0 -8px;
+  padding: 20px 0;
+  background-clip: content-box;
+  accent-color: var(--interactive-accent);
+}
+.kinko-root .kinko-modal-footer.kinko-maker-footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.kinko-root :is(.kinko-maker-footer, .kinko-card) .kinko-btn:has(> .kinko-ico) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.kinko-root :is(.kinko-maker-footer, .kinko-card) .kinko-btn > .kinko-ico {
+  color: inherit;
+}
+.kinko-root :is(.kinko-maker-footer, .kinko-card) .kinko-btn > .kinko-ico svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---- パスワードの点検 ---- */
+
+.kinko-root :is(.kinko-audit, .kinko-audit-group) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kinko-root .kinko-audit:empty {
+  display: none;
+}
+.kinko-root .kinko-audit-group > .kinko-badge {
+  align-self: flex-start;
+}
+.kinko-root .kinko-audit-group > .kinko-audit-row {
+  margin-top: -4px;
+}
+.kinko-root .kinko-audit-same {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kinko-root .kinko-audit-same + .kinko-audit-same {
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.kinko-root button.kinko-audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-normal);
+  text-align: left;
+  white-space: normal;
+}
+.kinko-root .kinko-audit-row > .kinko-ico {
+  flex: none;
+  color: var(--text-muted);
+}
+.kinko-root .kinko-audit-row > .kinko-ico svg {
+  width: 16px;
+  height: 16px;
+}
+.kinko-root .kinko-audit-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kinko-root .kinko-audit-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kinko-root .kinko-audit-label {
+  color: var(--text-muted);
+  font-size: 12px;
 }

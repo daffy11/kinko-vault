@@ -202,7 +202,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   function openSettings(): void {
     if (!leave()) return;
     list?.select(null);
-    detail = { kind: 'settings', view: mountSettingsView(main!, service, host, modal, back, getGeneration) };
+    detail = { kind: 'settings', view: mountSettingsView(main!, service, host, modal, back, (id) => open(id), getGeneration) };
     setPane('detail');
   }
 

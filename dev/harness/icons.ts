@@ -3,6 +3,13 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const ICON_PATHS: Record<string, string[]> = {
+  'dices': ['M2 10h12v12H2z', 'M17.9 14l3.5-3.5a2 2 0 0 0 0-3L16.5 2.6a2 2 0 0 0-3 0L10 6.1', 'M6 18h.01', 'M10 14h.01', 'M15 6h.01', 'M18 9h.01'],
+  'external-link': ['M15 3h6v6', 'M10 14L21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'],
+  'layout-template': ['M3 3h18v7H3z', 'M3 14h9v7H3z', 'M16 14h5v7h-5z'],
+  'credit-card': ['M2 5h20v14H2z', 'M2 10h20'],
+  'landmark': ['M3 22h18', 'M6 18v-7', 'M10 18v-7', 'M14 18v-7', 'M18 18v-7', 'M12 2l8 5H4z'],
+  'wifi': ['M12 20h.01', 'M2 8.8a15 15 0 0 1 20 0', 'M5 12.9a10 10 0 0 1 14 0', 'M8.5 16.4a5 5 0 0 1 7 0'],
+  'id-card': ['M2 5h20v14H2z', 'M16 10h2', 'M16 14h2', 'M9 11m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0', 'M6.2 15a3 3 0 0 1 5.6 0'],
   lock: ['M5 11h14v10H5z', 'M8 11V7a4 4 0 0 1 8 0v4'],
   shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
   'shield-plus': ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 'M12 8v6', 'M9 11h6'],

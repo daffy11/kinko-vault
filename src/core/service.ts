@@ -895,6 +895,36 @@ class Service implements KinkoCore {
       return rev ? [this.info(rev)] : [];
     });
   }
+  removedAt(id: Id): number | null {
+    const s = this.need();
+    if (this.all().has(id) || !s.epoch.byItem.has(id)) return null;
+    const heads = this.heads(s, id);
+    return heads.every((h) => h.deleted) ? Math.max(...heads.map((h) => h.modified_at)) : null;
+  }
+  async keep(text: string | null): Promise<void> {
+    const s = this.need();
+    const sealed = text === null ? null : toBase64(await sealFile(s.epoch.keys, { type: 'data', object_id: newId() }, encodeText(text)));
+    this.check(s);
+    const d = this.localData!;
+    const before = d.kept;
+    if (sealed) d.kept = { epochId: s.epoch.keys.epochId, sealed };
+    else delete d.kept;
+    this.remember();
+    if (!this.forgetful) return;
+    if (before) d.kept = before;
+    else delete d.kept;
+    throw new KinkoError('io', 'この端末の記録を残せませんでした。');
+  }
+  async kept(): Promise<string | null> {
+    const s = this.need();
+    const { kept } = this.localData!;
+    if (kept?.epochId !== s.epoch.keys.epochId) return null;
+    try {
+      return decodeText((await openFile(s.epoch.keys, fromBase64(kept.sealed), 'data')).payload);
+    } catch {
+      return null;
+    }
+  }
   sameContent(id: Id, a: Id, b: Id): boolean {
     const s = this.need();
     return this.revision(s, id, a).content?.sha256 === this.revision(s, id, b).content?.sha256;

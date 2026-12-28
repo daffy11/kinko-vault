@@ -8,7 +8,7 @@ import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view
 import { tags as t } from '@lezer/highlight';
 import type { EditorOptions, KinkoHost, NoteEditor } from '../core/api.ts';
 import { editorFind, findMarks } from './find-marks.ts';
-import { secretCards } from './secret-cards.ts';
+import { putText, secretCards } from './secret-cards.ts';
 import { el, forgetTyping, iconButton } from './types.ts';
 
 const highlight = HighlightStyle.define([
@@ -234,6 +234,8 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
       if (view.hasFocus) view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'nearest', yMargin: 24 }) });
     },
     insertSecret,
+    cursor: () => view.state.selection.main.head,
+    put: (edit) => putText(view, edit),
     find: editorFind({ view: () => view, hidden: (at) => cards?.hidden(view.state, at) ?? false }),
     destroy() {
       view.setState(EditorState.create());

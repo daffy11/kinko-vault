@@ -31,11 +31,12 @@ function blocks(doc: Text): Block[] {
   return out;
 }
 
+/** 部品ごとの後片付け。同じ中身なら、部品を残して Card だけが新しくなるので、Card には持たせない */
+const cleanups = new WeakMap<HTMLElement, () => void>();
 class Card extends WidgetType {
   private readonly raw: string;
   private readonly render: EditorOptions['secretCard'];
   private readonly open: (view: EditorView, box: HTMLElement) => void;
-  private readonly cleanups = new WeakMap<HTMLElement, () => void>();
   constructor(raw: string, render: EditorOptions['secretCard'], open: (view: EditorView, box: HTMLElement) => void) {
     super();
     this.raw = raw;
@@ -51,11 +52,12 @@ class Card extends WidgetType {
     box.className = 'kinko-secret-slot';
     const card = this.render(this.raw, () => this.open(view, box));
     box.append(card.el);
-    this.cleanups.set(box, card.destroy);
+    cleanups.set(box, card.destroy);
     return box;
   }
   override destroy(box: HTMLElement): void {
-    this.cleanups.get(box)?.();
+    cleanups.get(box)?.();
+    cleanups.delete(box);
     box.replaceChildren();
   }
   override ignoreEvent(): boolean {
@@ -66,6 +68,10 @@ class Card extends WidgetType {
 /** カーソルや選択の端が、欄の内側にあるか */
 const inside = (state: EditorState, b: Block): boolean => state.selection.ranges.some((r) => (r.anchor > b.from && r.anchor < b.to) || (r.head > b.from && r.head < b.to));
 
+/** 書いている位置を変えずに、本文の一部を書き換える */
+export function putText(view: EditorView, { from, to, insert }: { from: number; to: number; insert: string }): void {
+  view.dispatch({ changes: { from, to, insert }, effects: EditorView.scrollIntoView(from, { y: 'center' }), userEvent: 'input' });
+}
 export interface SecretCards {
   extension: Extension;
   /** その位置が、伏せたカードに隠れているか */

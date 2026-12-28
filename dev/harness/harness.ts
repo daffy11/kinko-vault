@@ -60,6 +60,8 @@ interface HarnessController {
   setTheme(theme: 'light' | 'dark'): void;
   setCover(on: boolean): void;
   openItemByName(name: string): boolean;
+  /** 無ければ作る */
+  addNote(name: string, text: string): Promise<void>;
   openSettings(): void;
   /** 解除の窓（main.ts の unlock と同じ組み方） */
   openUnlock(): void;
@@ -562,6 +564,9 @@ async function boot(): Promise<void> {
       if (!found) return false;
       ui.open(found.id);
       return true;
+    },
+    async addNote(name, text) {
+      if (!devA.service.items().some((i) => i.name === name)) await devA.service.createFile(null, name, 'text/markdown', enc.encode(text));
     },
     openUnlock(): void {
       const { service } = devA;

@@ -53,7 +53,7 @@ const pageFind = async (p, word, count) => {
   await p.waitForFunction((c) => document.querySelector('.kinko-find-count').textContent === c, count, { timeout: 5000 });
 };
 /** 窓が出る画面。windows の枠では、これだけを試す */
-const isWindow = (name) => /^(20|21|4[1-9]) /.test(name);
+const isWindow = (name) => /^(20|21|4[1-9]|65) /.test(name);
 /** [名前, 金庫の状態, 開き方, 画像だけか]。同じ状態が続く間は、読み込み直さない */
 const SCREENS = [
   ['01 作成', 'absent', async () => undefined],
@@ -187,6 +187,27 @@ const SCREENS = [
   ['60 タブ・ページ内検索・本体の編集欄・秘密の行', 'native:demo', (p) => pageFind(p, 'demo-token', '1 / 1')],
   ['61 タブ・ページ内検索・本体の編集欄・タグ', 'native:demo', (p) => pageFind(p, '#銀行', '1 / 1')],
   ['62 ページ内検索・閲覧・タグ', 'demo', async (p) => (await read(p, 'アカウントと秘密メモ.md'), await pageFind(p, '#銀行 #認証', '1 / 1'))],
+  ['63 2 段階認証と URL・閲覧', 'demo', async (p) => {
+    await p.evaluate(() => window.__kinkoHarness.addNote('番号と長い名前のログイン.md', '```secret\nURL: https://a.example/login\nID・メール: demo@example.com\nパスワード: demo-password\n2段階認証: GEZDGNBVGY3TQOJQ\nとても長い項目名を付けた時の復旧コード: \n```\n'));
+    await read(p, '番号と長い名前のログイン.md');
+    await p.waitForFunction(() => /\d{3} \d{3}/.test(document.querySelector('.kinko-otp-code')?.textContent));
+  }],
+  ['64 2 段階認証と URL・編集', 'demo', async (p) => (await button(p, '編集'), await p.waitForSelector('.kinko-edit .kinko-otp'))],
+  ['65 パスワードを作る窓', 'demo', async (p) => {
+    if (!(await p.isVisible('.kinko-otp'))) await read(p, 'アカウントと秘密メモ.md');
+    await button(p, 'このノートの操作');
+    await pick(p, 'パスワードを作る');
+    await p.waitForSelector('.kinko-maker');
+    await p.fill('.kinko-maker-range', '64');
+  }],
+  ['66 パスワードの点検', 'demo', async (p) => {
+    if (await p.isVisible('.modal')) await p.click('.modal [aria-label="閉じる"]');
+    await toList(p);
+    for (const n of ['一つ目のとても長い名前のノートで、折り返しがどうなるかを確かめる', '二つ目']) await p.evaluate((n) => window.__kinkoHarness.addNote(n + '.md', '```secret\nパスワード: same-weak\n```'), n);
+    await p.evaluate(() => window.__kinkoHarness.openSettings());
+    await text(p, '点検する');
+    await p.waitForSelector('.kinko-audit-row');
+  }],
   ['24 設定と警告', 'reencrypt', async (p) => (await p.evaluate(() => window.__kinkoHarness.openSettings()), await p.waitForSelector('.kinko-callout-warn'))],
 ];
 

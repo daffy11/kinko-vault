@@ -131,10 +131,12 @@ export class FakeApp {
   vault = Object.assign(new Events(), {
     adapter: this.adapter,
     getAbstractFileByPath: (path: string) => (this.notes.has(path) ? { path } : null),
-    create: async (path: string, text: string) => void this.notes.set(path, text),
+    create: async (path: string, text: string) => (this.stats.set(path, Date.now()), void this.notes.set(path, text)),
+    getFiles: () => [...this.notes.keys()].map((path) => ({ path, extension: path.slice(path.lastIndexOf('.') + 1), stat: { mtime: this.stats.get(path) ?? 0 } })),
     read: async (f: TFile) => this.notes.get(f.path)!,
   });
-  fileManager = { getNewFileParent: () => ({ path: '/' }) };
+  stats = new Map<string, number>();
+  fileManager = { getNewFileParent: () => ({ path: '/' }), trashFile: async (f: { path: string }) => void this.notes.delete(f.path) };
   viewTypes = new Map<string, (l: WorkspaceLeaf) => ItemView>();
   /** 本体の、プラグインの無効化。片付け（onunload）より先に、そのプラグインのタブを待たずに閉じる */
   disable(plugin: { onunload(): void }): void {
@@ -481,7 +483,31 @@ export class Component {
   unload(): void {}
 }
 export class EditorSuggest {}
-export class FuzzySuggestModal {}
+/** 開いている選択の窓 */
+export const pickers: FuzzySuggestModal[] = [];
+export class FuzzySuggestModal extends Modal {
+  limit = 100;
+  setPlaceholder(): void {}
+  getItems(): unknown[] {
+    return [];
+  }
+  getItemText(_: unknown): string {
+    return '';
+  }
+  onChooseItem(_: unknown): void {}
+  override onOpen(): void {
+    pickers.push(this);
+  }
+  override onClose(): void {
+    pickers.splice(pickers.indexOf(this), 1);
+  }
+  choose(label: string): void {
+    const item = this.getItems().find((i) => this.getItemText(i) === label);
+    if (!item) throw new Error(`${label} が無い: ${this.getItems().map((i) => this.getItemText(i)).join()}`);
+    this.close();
+    this.onChooseItem(item);
+  }
+}
 export const MarkdownPreviewRenderer = { postProcessors: [] as Fn[], unregisterPostProcessor: (): void => undefined };
 export const MarkdownPreviewView = { postProcess: (): void => undefined };
 export const setTooltip = (el: HTMLElement, text: string): void => el.setAttribute('aria-label', text);
@@ -526,6 +552,9 @@ export class Setting {
   }
 }
 export const Platform = { isMobile: false, isPhone: false, isDesktopApp: true };
+/** PC の本体へ送った物。画面の写しも、ここを通る */
+const sent: unknown[][] = [];
+Object.assign(window, { electron: { sent, ipcRenderer: { send: (...args: unknown[]) => void sent.push(args) } } });
 export const setIcon = (el: HTMLElement, icon: string): void => {
   el.dataset.icon = icon;
 };

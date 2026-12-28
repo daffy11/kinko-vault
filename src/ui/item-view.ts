@@ -233,7 +233,7 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
         if (detail.kind === 'note' && !edit) detail.view.commands()[command]?.();
       };
       const markdown = isMarkdownItem(item);
-      return { mode: markdown ? 'read' : null, run: { find: run('find'), ...(markdown && { 'toggle-mode': run('toggle-mode', true), 'insert-secret': run('insert-secret') }) } };
+      return { mode: markdown ? 'read' : null, run: { find: run('find'), ...(markdown && { 'toggle-mode': run('toggle-mode', true), 'insert-secret': run('insert-secret'), 'make-password': run('make-password') }) } };
     },
     async flush(orStash) {
       await Promise.all([keeper.flush(orStash), detail.kind === 'note' ? detail.view.flush(orStash) : detail.kind === 'sub' && detail.view.flush?.(orStash)]);

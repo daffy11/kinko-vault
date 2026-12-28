@@ -41,3 +41,48 @@ export function suggestPassword(): string {
   }
   return [0, 3, 6, 9].map((i) => sounds.slice(i, i + 3).join('')).join('-');
 }
+
+// ---- ノートに書く、ほかのサービスのパスワード ----
+
+export type PasswordKind = 'symbols' | 'alnum' | 'spoken' | 'digits';
+// 見間違えやすい I l 1 O 0 は使わない
+const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const DIGIT = '23456789';
+/** 使えないサービスが少ない記号だけ */
+const MARK = '!#$%&*+-=?@_';
+const SOUND = 'bdghjkmnprstwz';
+const SETS: Record<PasswordKind, string[]> = { symbols: [UPPER, LOWER, DIGIT, MARK], alnum: [UPPER, LOWER, DIGIT], spoken: [SOUND, 'aeiou'], digits: ['0123456789'] };
+
+/** 0 以上 n 未満の、偏りの無い乱数 */
+function below(n: number): number {
+  for (;;) for (const b of randomBytes(16)) if (b < 256 - (256 % n)) return b % n;
+}
+const pick = (from: string): string => from[below(from.length)]!;
+
+/** 無作為に作る。記号・英数字では、どの種類の字も 1 つは入れる */
+export function makePassword(kind: PasswordKind, length: number): string {
+  const sets = SETS[kind];
+  // 6 音ごとに - で区切る。どの長さで切っても、終わりが - にならないようにする
+  if (kind === 'spoken') {
+    let out = '';
+    for (let n = 0; out.length < length; n++) out += n && n % 6 === 0 && out.length < length - 1 ? `-${pick(sets[n % 2]!)}` : pick(sets[n % 2]!);
+    return out.slice(0, length);
+  }
+  const all = sets.join('');
+  for (;;) {
+    const out = Array.from({ length }, () => pick(all)).join('');
+    if (length < sets.length || sets.every((s) => [...out].some((c) => s.includes(c)))) return out;
+  }
+}
+/** 総当たりにかかる手間（ビット） */
+export function passwordBits(kind: PasswordKind, length: number): number {
+  if (kind !== 'spoken') return Math.floor(length * Math.log2(SETS[kind].join('').length));
+  let bits = 0;
+  // makePassword と同じ数え方で、- の分を除く
+  for (let n = 0, at = 0; at < length; n++) {
+    at += n && n % 6 === 0 && at < length - 1 ? 2 : 1;
+    bits += Math.log2(SETS.spoken[n % 2]!.length);
+  }
+  return Math.floor(bits);
+}

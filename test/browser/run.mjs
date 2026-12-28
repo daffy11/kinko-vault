@@ -798,6 +798,260 @@ async function run(name) {
     assert.match(told, /切り取りました/);
     await page.evaluate(async () => { await plugin.lock(); plugin.onunload(); });
   });
+  await step('入口: 金庫の中のノートを消すと消え、戻すと戻り、別の端末で消した分も片付き、関係の無い物には触れない', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      const s = plugin.service, pw = 'correct horse battery staple';
+      await s.create(pw);
+      const enc = (t) => new TextEncoder().encode(t);
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await wait(20); if (!f()) throw new Error('待っても変わらない: ' + f + ' ' + JSON.stringify([...app.notes.keys()])); };
+      const doors = () => [...app.notes.keys()].filter((p) => p.endsWith('.kinko')).sort();
+      const door = (id) => JSON.stringify({ kinko: 1, item: id }) + '\n';
+      const folder = await s.createFolder(null, '箱');
+      const a = await s.createFile(folder, 'a.md', null, enc('本文A'));
+      const b = await s.createFile(null, 'b.md', null, enc('本文B'));
+      const never = 'f'.repeat(32);
+      // 日付の古い入口・同じノートへの 2 つ目・まだ届いていない番号・壊れた物・関係の無いノート
+      for (const [path, text, at] of [['甲.kinko', door(a), 1], ['甲 2.kinko', door(a), Date.now()], ['乙.kinko', door(b), 1], ['まだ.kinko', door(never), 1], ['壊れた.kinko', '{', 1], ['普段.md', door(a), 1]]) { app.notes.set(path, text); app.stats.set(path, at); }
+      const out = {};
+      // 1 回読めなかった入口も、次には読む
+      const read = app.vault.read; let failed = 0;
+      app.vault.read = function (f) { return f.path === '乙.kinko' && !failed++ ? Promise.reject(new Error('読めない')) : read.call(this, f); };
+      await plugin.openItem(b); await wait(300);
+      out.start = doors(); out.failed = failed > 0;
+
+      // フォルダーごと消す。確認の窓に、入口の数が出る
+      const menu = new Menu();
+      plugin.fillMenu(menu, plugin.actions.itemEntries(s.item(folder)));
+      menu.pick('ごみ箱へ移動');
+      await until(() => document.querySelector('.modal'));
+      out.ask = document.querySelector('.modal').textContent.includes('入口 2 個も消えます');
+      out.before = doors().length;
+      [...document.querySelectorAll('.modal button')].find((x) => x.textContent === 'ごみ箱へ移動').click();
+      await until(() => doors().length === 3);
+      out.removed = [doors(), app.notes.has('普段.md')];
+      // 場所の覚え書きは、暗号化して残す
+      out.sealed = !JSON.stringify([...app.store.values()]).includes('甲');
+
+      // 戻すと、同じ名前で戻る
+      await s.restore(folder);
+      await until(() => doors().length === 5);
+      out.back = [doors(), JSON.parse(app.notes.get('甲.kinko')).item === a];
+      await wait(300);
+
+      // ロック中に、別の端末で消した分。消した後に置き直した入口は、残す
+      await s.remove(b);
+      await until(() => !doors().includes('乙.kinko'));
+      app.notes.set('乙.kinko', door(b)); app.stats.set('乙.kinko', 1);
+      app.notes.set('置き直し.kinko', door(b)); app.stats.set('置き直し.kinko', Date.now() + 60_000);
+      await plugin.lock();
+      await wait(300);
+      out.locked = doors().includes('乙.kinko');
+      await s.unlock(pw);
+      await until(() => !doors().includes('乙.kinko'));
+      await wait(300);
+      out.end = doors();
+
+      // 一覧の画面から消した時も同じ
+      await plugin.openVault(); await wait(60);
+      await plugin.lock(); plugin.onunload();
+      return out;
+    });
+    const all = ['まだ.kinko', '壊れた.kinko', '甲 2.kinko', '甲.kinko'].sort();
+    assert.deepEqual(got, { failed: true, start: [...all, '乙.kinko'].sort(), ask: true, before: 5, removed: [['まだ.kinko', '乙.kinko', '壊れた.kinko'].sort(), true], sealed: true, back: [[...all, '乙.kinko'].sort(), true], locked: true, end: [...all, '置き直し.kinko'].sort() });
+  });
+  await step('PC の画面の写し: 解除中と、パスワードを打ちかけている間は保存させず、前の版の写しを上書きし、終了で元に戻る', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      const { sent, ipcRenderer } = window.electron;
+      const send = ipcRenderer.send;
+      sent.length = 0;
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      const out = { wiped: sent.splice(0).map(([channel, data]) => [channel, data.html, data.layout]) };
+      // 本体がするのと同じように、見えている画面を送る
+      const leave = (channel = 'startup-snapshot-save') => (ipcRenderer.send(channel, { html: document.body.outerHTML, layout: '{}' }, false), sent.splice(0).length);
+      await plugin.service.create('correct horse battery staple');
+      out.open = [leave(), leave('renamed-later')];
+      ipcRenderer.send('frame', 'hidden');
+      out.other = sent.splice(0).length;
+      await plugin.lock();
+      out.locked = leave();
+      const typing = document.createElement('div');
+      typing.className = 'kinko-root';
+      typing.innerHTML = '<input type="text">';
+      document.body.append(typing);
+      out.empty = leave();
+      typing.firstChild.value = '打ちかけ';
+      out.typing = leave();
+      typing.remove();
+      plugin.onunload();
+      out.restored = ipcRenderer.send === send;
+      // 止められない版では、理由を出す
+      delete window.electron.ipcRenderer;
+      const old = new KinkoPlugin(app);
+      await old.onload();
+      out.told = /写しを止められません/.test(old.snapshotProblem());
+      old.onunload();
+      window.electron.ipcRenderer = ipcRenderer;
+      return out;
+    });
+    assert.deepEqual(got, { wiped: [['startup-snapshot-save', '', '']], open: [0, 0], other: 1, locked: 1, empty: 1, typing: 0, restored: true, told: true });
+  });
+  await step('秘密の欄: 編集中に本文が差し替わっても、ロックすると番号の時計が止まる。読めない種と、行き先を見誤る URL は開けも写せもしない', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      const clocks = new Set(), { setInterval: set, clearInterval: clear } = window;
+      window.setInterval = (f, ms) => { const t = set.call(window, f, ms); if (ms === 1000) clocks.add(t); return t; };
+      window.clearInterval = (t) => (clocks.delete(t), clear.call(window, t));
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      plugin.settings.openIn = 'edit';
+      const s = plugin.service, enc = (t) => new TextEncoder().encode(t), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      await s.create('correct horse battery staple');
+      const before = clocks.size;
+      const body = (t) => '前\n\n```secret\n2FA: GEZDGNBVGY3TQOJQ\n種: otpauth://hotp/a?secret=GEZDGNBVGY3TQOJQ&counter=1\nURL: https://bank.example@evil.example/\n```\n\n' + t;
+      const id = await s.createFile(null, 'c.md', null, enc(body('後')));
+      await plugin.openItem(id);
+      const view = () => app.active.view.contentEl, pane = () => app.active.view.pane;
+      const cards = () => [...view().querySelectorAll('.cm-content .kinko-secret-row')];
+      for (let i = 0; i < 100 && !cards().length; i++) await wait(20);
+      if (pane().ui.mode() !== 'edit') { pane().ui.commands()['toggle-mode'](); for (let i = 0; i < 100 && !cards().length; i++) await wait(20); }
+      const out = { rows: cards().length, one: clocks.size - before };
+      out.odd = [cards()[1].querySelector('.kinko-secret-val').textContent, [...cards()[1].querySelectorAll('button')].every((b) => b.disabled), !!cards()[2].querySelector('[aria-label$="を開く"]')];
+      // 別の端末の版が届き、本文が丸ごと差し替わる
+      const content = view().querySelector('.cm-content'), cm = (content.cmTile ?? content.cmView).root?.view ?? content.cmView.view;
+      for (const t of ['別の端末の文', 'もう一度']) { cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: body(t) } }); await wait(60); }
+      out.two = [cards().length, clocks.size - before, view().innerHTML.includes('GEZDGN')];
+      await pane().ui.flush();
+      await plugin.lock(); await wait(60);
+      out.locked = clocks.size - before;
+      plugin.onunload();
+      Object.assign(window, { setInterval: set, clearInterval: clear });
+      return out;
+    });
+    assert.deepEqual(got, { rows: 3, one: 1, odd: ['番号を作れない形です', true, false], two: [3, 1, false], locked: 0 });
+  });
+  await step('便利機能: ひな形・複製・パスワード作り・2 段階認証・点検が、値を外へ出さずに動く', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      const s = plugin.service;
+      await s.create('correct horse battery staple');
+      const enc = (t) => new TextEncoder().encode(t);
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await wait(20); if (!f()) throw new Error('待っても変わらない: ' + f); };
+      const view = () => app.active.view.contentEl;
+      const pane = () => app.active.view.pane;
+      const text = () => view().textContent;
+      const more = (title) => { const m = new Menu(); app.active.view.onPaneMenu(m, 'more-options'); m.pick(title); };
+      const press = (label) => [...document.querySelectorAll('.modal button')].find((b) => b.textContent === label || b.getAttribute('aria-label') === label).click();
+      const copied = [];
+      plugin.clipboard.copy = async (t) => (copied.push(t), { seconds: 30, end: new Promise(() => undefined) });
+      const opened = [];
+      window.open = (u) => void opened.push(u);
+      const out = {};
+
+      // ひな形
+      const menu = new Menu();
+      plugin.fillMenu(menu, plugin.actions.addEntries(null));
+      menu.pick('ひな形から作る');
+      await until(() => pickers.length); pickers[0].choose('ログイン');
+      await until(() => s.items().length === 1 && pane()?.itemId());
+      const login = s.items()[0].id;
+      out.template = [s.item(login).name, await s.readText(login)];
+      await until(() => view().querySelectorAll('.kinko-secret-row').length === 5);
+      const row = (n) => [...view().querySelectorAll('.kinko-secret-row')].filter((e) => e.checkVisibility())[n];
+      out.empty = [row(2).querySelector('.kinko-secret-val').textContent, [...row(2).querySelectorAll('button')].every((b) => b.disabled)];
+
+      // 作ったパスワードを、空の欄に入れる
+      more('パスワードを作る');
+      await until(() => document.querySelector('.kinko-maker'));
+      const value = () => document.querySelector('.kinko-maker-value').textContent;
+      const one = value(); press('作り直す'); const two = value();
+      press('数字だけ'); const range = document.querySelector('.kinko-maker-range'); range.value = '64'; range.dispatchEvent(new Event('input'));
+      out.digits = /^\d{64}$/.test(value());
+      press('英数字と記号'); range.value = '24'; range.dispatchEvent(new Event('input'));
+      const made = value();
+      out.maker = [one !== two, one.length, made.length, document.querySelector('.kinko-maker-level').textContent];
+      press('コピー'); await wait(30);
+      out.copied = copied.at(-1) === made;
+      press('欄に入れる');
+      await until(() => !document.querySelector('.kinko-maker'));
+      await pane().ui.flush();
+      out.put = (await s.readText(login)) === out.template[1].replace('パスワード: ', 'パスワード: ' + made);
+      out.hidden = !text().includes(made);
+
+      // 閲覧のままでも入れられる。埋まっていれば、書き換えずに足す
+      if (pane().ui.mode() === 'edit') pane().ui.commands()['toggle-mode']();
+      await wait(60); more('パスワードを作る'); await until(() => document.querySelector('.kinko-maker')); const second = value(); press('欄に入れる');
+      await wait(60); await pane().ui.flush();
+      const now = await s.readText(login);
+      out.kept = [pane().ui.mode(), now.includes(made), now.includes(second), text().includes(second)];
+
+      // 2 段階認証と URL。種と値は、画面に出さない
+      const otp = await s.createFile(null, 'o.md', null, enc('```secret\nURL: https://a.example/login?x=1\n2段階認証: GEZD GNBV GY3T QOJQ\nメモ: javascript:alert(1)\n```\n'));
+      await plugin.openItem(otp); await until(() => row(2) && /\d{3} \d{3}/.test(row(1).textContent));
+      out.otp = [/^2段階認証\d{3} \d{3}あと \d+ 秒/.test(row(1).textContent), row(1).querySelectorAll('.kinko-secret-eye').length, view().innerHTML.includes('GEZD')];
+      row(1).querySelector('.kinko-secret-copy').click(); await wait(30);
+      out.otpCopy = /^\d{6}$/.test(copied.at(-1));
+      row(0).querySelector('[aria-label="URL を開く"]').click();
+      out.open = [opened, view().innerHTML.includes('a.example'), !!row(2).querySelector('[aria-label$="を開く"]')];
+
+      // 複製
+      more('複製を作る'); await until(() => s.items().length === 3);
+      const copy = s.items().find((i) => i.name === 'o のコピー.md');
+      await until(() => pane().itemId() === copy.id);
+      out.copy = (await s.readText(copy.id)) === (await s.readText(otp));
+
+      // 点検
+      for (const [n, p] of [['x', 'Kx7-vq2Rz9_mTb'], ['y', 'Kx7-vq2Rz9_mTb'], ['z', 'short']]) await s.createFile(null, n + '.md', null, enc('```secret\nパスワード: ' + p + '\n```'));
+      await plugin.openVault('settings'); await until(() => document.querySelector('.kinko-audit'));
+      [...document.querySelectorAll('.kinko-card button')].find((b) => b.textContent === '点検する').click();
+      await until(() => document.querySelector('.kinko-audit-row'));
+      const audit = document.querySelector('.kinko-audit');
+      out.audit = [audit.textContent, /Kx7|short/.test(audit.innerHTML)];
+      out.count = audit.previousElementSibling.textContent;
+
+      // 作る窓は、ロックで閉じて、値も残らない
+      await plugin.openItem(login); await until(() => pane()?.itemId() === login && text().includes('ログイン'));
+      more('パスワードを作る'); await until(() => document.querySelector('.kinko-maker')); const last = value(); const el = document.querySelector('.kinko-maker-value');
+      s.lock(); await wait(30);
+      out.locked = [!!document.querySelector('.kinko-maker'), document.documentElement.innerHTML.includes(last), el.textContent];
+      plugin.onunload();
+      return out;
+    });
+    const made = 'URL: \nID・メール: \nパスワード: \n2段階認証: \n復旧コード: \n';
+    assert.deepEqual(got, {
+      template: ['ログイン.md', '```secret\n' + made + '```\n\n'],
+      empty: ['未入力', true],
+      digits: true,
+      maker: [true, 20, 24, 'とても強い'],
+      copied: true,
+      put: true,
+      hidden: true,
+      kept: ['read', true, true, false],
+      otp: [true, 0, false],
+      otpCopy: true,
+      open: [['https://a.example/login?x=1'], false, false],
+      copy: true,
+      audit: ['使い回し（2 個）xパスワードyパスワード弱い（1 個）zパスワード・12 文字未満', false],
+      count: '5 個のうち、使い回し 2 個・弱い 1 個',
+      locked: [false, false, ''],
+    });
+  });
   await step('ページ内を検索: 右上のメニューから開き、値を出さずに当て、閲覧と編集で続き、ロックで何も残さない', async () => {
     await page.evaluate(async () => {
       document.body.replaceChildren();

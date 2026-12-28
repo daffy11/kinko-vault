@@ -1,5 +1,6 @@
 // 金庫の設定: 警告・パスワードの変更・全部の暗号化し直し・前の世代の片付け。
-import type { KinkoHost, KinkoService, Warning } from '../core/api.ts';
+import type { Id, KinkoHost, KinkoService, Warning } from '../core/api.ts';
+import { mountAudit } from './audit-card.ts';
 import type { ModalController } from './modal.ts';
 import { newPasswordFields, passwordField } from './password-fields.ts';
 import { clearEl, detailBar, el, formatDateTime, getErrorMessage, icon, lockNote, textButton } from './types.ts';
@@ -29,6 +30,7 @@ export function mountSettingsView(
   host: KinkoHost,
   modal: ModalController,
   onClose: () => void,
+  open: (id: Id) => void,
   getGeneration: () => number,
 ): SettingsViewHandle {
   clearEl(container);
@@ -121,6 +123,10 @@ export function mountSettingsView(
       },
     },
   };
+
+  // ---- 中のパスワードの点検 ----
+
+  mountAudit(section('パスワードの点検', '秘密の値の欄に書いたパスワードの、使い回しと弱い物を探します。値は画面に出しません。外部へも送りません。'), service, host, open, isStale);
 
   // ---- パスワードの変更 ----
 

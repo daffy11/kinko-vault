@@ -1,7 +1,8 @@
 // 項目の操作（作る・名前・移動・ごみ箱・取り込み・書き出し）。サイドバー・ノートの画面・一覧の画面で同じ物を使う。
 import type { Id, ItemInfo, KinkoHost, KinkoService, MenuEntry, UiCommand } from '../core/api.ts';
-import { importFiles } from './files.ts';
+import { freeName, importFiles } from './files.ts';
 import type { ModalController } from './modal.ts';
+import { TEMPLATES, templateText } from './templates.ts';
 import { displayName, el, getErrorMessage, isTextItem } from './types.ts';
 
 export interface ActionNav {
@@ -31,6 +32,8 @@ export interface Actions {
   /** 取り込みのファイル選び。画面のどこかに置いておく。押した流れの中で開かないと、iPhone では開かない */
   picker: HTMLInputElement;
   addEntries(into: Id | null): MenuEntry[];
+  /** 項目名だけを並べたノートを選んで作り、書ける形で開く */
+  fromTemplate(into: Id | null): Promise<void>;
   /** 一覧の項目の、長押し（右クリック） */
   itemEntries(item: ItemInfo): MenuEntry[];
   /**
@@ -141,9 +144,12 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
   }
   async function remove(item: ItemInfo): Promise<void> {
     const days = host.settings().retentionDays;
+    const ids = family(item.id);
+    const doors = (await host.entries?.count(ids).catch(() => 0)) ?? 0;
+    if (service.phase() !== 'unlocked') return;
     const ok = await modal.confirm({
       title: 'ごみ箱へ移動',
-      message: item.kind === 'folder' ? `「${item.name}」を、中身ごとごみ箱へ移動します。` : `「${displayName(item)}」をごみ箱へ移動します。`,
+      message: (item.kind === 'folder' ? `「${item.name}」を、中身ごとごみ箱へ移動します。` : `「${displayName(item)}」をごみ箱へ移動します。`) + (doors ? `ファイル一覧の入口 ${doors} 個も消えます。` : ''),
       warning: days ? `金庫の「ごみ箱」から戻せます。${days} 日ほど過ぎると、戻せなくなります。` : '金庫の「ごみ箱」から戻せます。',
       confirmLabel: 'ごみ箱へ移動',
       danger: true,
@@ -154,7 +160,32 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
       await nav.save();
       await service.remove(item.id);
     };
-    if (await change(run, 'ごみ箱へ移動しました。', '移動できませんでした。')) nav.removed?.();
+    if (!(await change(run, 'ごみ箱へ移動しました。', '移動できませんでした。'))) return;
+    host.entries?.removed(ids);
+    nav.removed?.();
+  }
+  async function fromTemplate(into: Id | null): Promise<void> {
+    const gen = generation();
+    const picked = await host.pick('どんなノートを作りますか', TEMPLATES.map((t) => ({ label: t.name, icon: t.icon, value: t })));
+    if (!picked || !live(gen)) return;
+    let id: Id | null = null;
+    const made = await change(async () => (id = await service.createFile(into, freeName(service, into, `${picked.name}.md`), 'text/markdown', new TextEncoder().encode(templateText(picked.rows)))), '', 'ノートを作れませんでした。');
+    if (made && id) nav.open(id, true);
+  }
+  async function duplicate(item: ItemInfo): Promise<void> {
+    let id: Id | null = null;
+    const run = async (): Promise<void> => {
+      await nav.save();
+      const now = service.item(item.id) ?? item;
+      const stem = displayName(now);
+      const data = await service.read(now.id);
+      // 拡張子のある物は、その前に付ける
+      const dot = stem === now.name ? now.name.lastIndexOf('.') : stem.length;
+      const cut = dot > 0 ? dot : now.name.length;
+      id = await service.createFile(now.parentId, freeName(service, now.parentId, `${now.name.slice(0, cut)} のコピー${now.name.slice(cut)}`), now.mime, data);
+      data.fill(0);
+    };
+    if ((await change(run, '複製を作りました。', '複製を作れませんでした。')) && id) nav.open(id);
   }
   async function exportItem(item: ItemInfo): Promise<void> {
     const ok = await modal.confirm({
@@ -179,6 +210,7 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
 
   const addEntries = (into: Id | null): MenuEntry[] => [
     { title: '新規ノート', icon: 'file-plus', run: () => nav.newNote(into) },
+    { title: 'ひな形から作る…', icon: 'layout-template', run: () => void fromTemplate(into) },
     { title: '写真を追加', icon: 'image-plus', run: () => chooseFiles(into, 'image/*') },
     { title: 'ファイルを取り込む', icon: 'import', run: () => chooseFiles(into) },
     { title: '新規フォルダー', icon: 'folder-plus', run: () => void createFolder(into) },
@@ -195,6 +227,7 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
       ...all([
         ['rename', '名前を変更', 'pencil', (i) => void rename(i)],
         ['move', 'フォルダーへ移動…', 'folder-input', (i) => void chooseFolder(i)],
+        file && ['duplicate', '複製を作る', 'copy', (i) => void duplicate(i)],
         file && nav.putEntry && ['entry', 'ファイル一覧に入口を置く…', 'door-open', nav.putEntry],
       ]),
       ...(file
@@ -234,9 +267,10 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
       (later ?? note)?.mode === 'edit' ? does('toggle-mode', '閲覧に切り替える', 'book-open') : does('toggle-mode', '編集に切り替える', 'square-pen'),
       does('find', 'ページ内を検索', 'text-search'),
       does('insert-secret', '秘密の値の欄を入れる', 'key-round'),
+      does('make-password', 'パスワードを作る…', 'dices'),
       ...common(now, true, !later && !now && note ? '（保存後に使えます）' : '', later),
     ];
   }
 
-  return { picker, addEntries, itemEntries, hereEntries, change, chooseFiles, takeFiles, move, exportItem };
+  return { picker, addEntries, fromTemplate, itemEntries, hereEntries, change, chooseFiles, takeFiles, move, exportItem };
 }

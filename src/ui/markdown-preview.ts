@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it';
 import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
 import { coverLine, secretLines, tagAt } from '../core/search.ts';
+import { otpCode, otpLeft, parseOtp, type Otp } from '../core/otp.ts';
+import { splitRow } from '../core/secrets.ts';
 import { secretText } from './find-read.ts';
 import {
   clearEl,
@@ -401,7 +403,56 @@ export function plainText(text: string): HTMLElement {
   return box;
 }
 
+/** 2 段階認証の番号の欄。毎秒描き直す。戻り値の code は、いま写してよい番号 */
+function otpField(otp: Otp, isStale: () => boolean, cleanups: (() => void)[]): { el: HTMLElement; code(): Promise<string> } {
+  const box = el('span', 'kinko-otp');
+  const digits = el('code', 'kinko-otp-code', '–'.repeat(otp.digits));
+  const left = el('span', 'kinko-otp-left');
+  box.append(digits, left);
+  let made = { step: -1, code: '' };
+  const step = (now: number): number => Math.floor(now / 1000 / otp.period);
+  let gone = false;
+  let clock = 0;
+  const stop = (): void => {
+    gone = true;
+    window.clearInterval(clock);
+    otp.key.fill(0);
+    made = { step: -1, code: '' };
+    digits.textContent = '';
+  };
+  const fresh = async (): Promise<string> => {
+    if (gone) throw new Error('この番号の欄は、もう閉じています。');
+    const now = Date.now();
+    if (made.step !== step(now)) {
+      const code = await otpCode(otp, now);
+      made = { step: step(now), code };
+    }
+    return made.code;
+  };
+  const tick = async (): Promise<void> => {
+    if (gone) return;
+    if (isStale()) return stop();
+    const code = await fresh().catch(() => '');
+    if (gone || isStale()) return;
+    const rest = otpLeft(otp, Date.now());
+    const half = Math.ceil(otp.digits / 2);
+    digits.textContent = code ? `${code.slice(0, half)} ${code.slice(half)}` : '作れません';
+    left.textContent = `あと ${rest} 秒`;
+    left.classList.toggle('kinko-is-soon', rest <= 5);
+  };
+  void tick();
+  clock = window.setInterval(() => void tick(), 1000);
+  cleanups.push(stop);
+  return { el: box, code: fresh };
+}
+
 const HIDDEN = '••••••••••';
+/** そのまま開いてよい URL。https://銀行@別のサイト/ のような、行き先を見誤る形は除く */
+function isPlainSite(value: string): boolean {
+  if (!/^https?:\/\//i.test(value) || !isAllowedExternalUrl(value)) return false;
+  const { username, password } = new URL(value);
+  return !username && !password;
+}
 /** 見せている秘密の値を、全部伏せる */
 export function hideSecrets(root: HTMLElement): void {
   for (const eye of root.querySelectorAll<HTMLElement>('.kinko-secret-eye[aria-pressed="true"]')) eye.click();
@@ -445,15 +496,19 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
   const lines = rawText.split(/\r?\n/).flatMap((l) => (l.trim() ? [l.trim()] : []));
   if (!lines.length) card.append(el('div', 'kinko-secret-row', '「項目名: 値」の形で書くと、ここに並びます。'));
   for (const line of lines) {
-    const colon = line.search(/[:：]/);
-    let value = colon > 0 ? line.slice(colon + 1).trim() : line;
+    const { label, value: written } = splitRow(line);
+    let value = written;
+    const otp = parseOtp(label, value);
     const row = el('div', 'kinko-secret-row');
     let raw = line;
     secretText.set(row, () => raw);
     const info = el('div', 'kinko-secret-info');
-    const key = colon > 0 ? line.slice(0, colon).trim() : '値';
-    const val = el('code', 'kinko-secret-val', HIDDEN);
-    info.append(el('span', 'kinko-secret-key', key), val);
+    const key = label || '値';
+    // 種なのに番号を作れない形。種が見えたり、番号のつもりで種をコピーしたりしないよう、直す時だけ見せる
+    const odd = !otp && /^otpauth/i.test(value);
+    const val = el('code', 'kinko-secret-val', odd ? '番号を作れない形です' : value ? HIDDEN : '未入力');
+    const code = otp && otpField(otp, isStale, cleanups);
+    info.append(el('span', 'kinko-secret-key', key), code?.el ?? val);
     const eye = iconButton(host, 'eye', `${key} を表示`, () => {
       const show = val.textContent === HIDDEN;
       val.textContent = show ? value : HIDDEN;
@@ -462,6 +517,8 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
       setIconButton(host, eye, show ? 'eye-off' : 'eye', `${key} を${show ? '隠す' : '表示'}`);
     });
     eye.classList.add('kinko-secret-eye');
+    const site = !otp && isPlainSite(value) ? iconButton(host, 'external-link', `${key} を開く`, () => host.openExternal(value)) : null;
+    site?.classList.add('kinko-secret-eye');
     const copy = el('button', 'kinko-secret-copy mod-cta');
     copy.type = 'button';
     copy.setAttribute('aria-label', `${key} をコピー`);
@@ -469,7 +526,7 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
     copy.addEventListener('click', async () => {
       const mine = ++turn;
       try {
-        const { seconds, end } = await host.copySecret(value);
+        const { seconds, end } = await host.copySecret(code ? await code.code() : value);
         if (isStale() || mine !== turn) return;
         reset();
         done = copy;
@@ -487,7 +544,9 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
         if (!isStale()) host.notice(getErrorMessage(e, 'コピーできませんでした。'));
       }
     });
-    row.append(info, eye, copy);
+    eye.disabled = copy.disabled = !value || odd;
+    // 2 段階認証の種は、見せない。書き換える時だけ、鉛筆で開く
+    row.append(info, ...(site ? [site] : []), ...(otp ? [] : [eye]), copy);
     card.append(row);
     cleanups.push(() => {
       value = raw = '';

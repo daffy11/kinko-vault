@@ -1,4 +1,9 @@
-// スマホの Obsidian（1.16）は、タブを切り替えるたびに、見えていた画面の写し（HTML と画像）を取り、
+// Obsidian（1.16）が、見えている画面を平文で端末に保存するのを止める。
+//
+// PC: 窓を離れて 2 秒たった時と、閉じる時に、画面の全体の HTML を、設定フォルダーの snapshots/ へ保存する。
+// 次に起動した時に、読み込みが終わるまで見せるための物。解除している間は保存させず、前の版が残した物は空で上書きする。
+//
+// スマホは、タブを切り替えるたびに、見えていた画面の写し（HTML と画像）を取り、
 // 端末のキャッシュ（<Vault>/page-snapshots/）へ平文で保存する。戻る操作の途中に見せる絵と、タブの一覧に使われる。
 // 金庫の画面は写させず、前の版が残した写しも消す。
 import { Platform, type App, type WorkspaceLeaf } from 'obsidian';
@@ -21,8 +26,52 @@ export interface SnapshotGuard {
   restore(): void;
 }
 
-export function guardSnapshots(app: App): SnapshotGuard {
-  const none = { forget: () => undefined, restore: () => undefined };
+const none = { forget: () => undefined, restore: () => undefined };
+/** showing は、金庫の中身か、打ちかけのパスワードが、画面に出ているか */
+export function guardSnapshots(app: App, showing: () => boolean): SnapshotGuard {
+  const both = [guardStartup(app, showing), guardTabs(app)];
+  return {
+    problem: both.find((g) => g.problem)?.problem ?? null,
+    forget: () => both.forEach((g) => g.forget()),
+    restore: () => both.forEach((g) => g.restore()),
+  };
+}
+
+type Send = (channel: string, ...args: unknown[]) => void;
+function guardStartup(app: App, showing: () => boolean): SnapshotGuard {
+  if (!Platform.isDesktopApp) return { problem: null, ...none };
+  const ipc = (window as unknown as { electron?: { ipcRenderer?: { send?: Send } } }).electron?.ipcRenderer;
+  const failed = { problem: 'この版の Obsidian では、窓を離れた時と閉じる時に撮られる画面の写しを止められません。見えていた内容が、この端末に残ることがあります。離れる前に、金庫をロックしてください。', ...none };
+  const send = ipc?.send;
+  if (!ipc || typeof send !== 'function') return failed;
+  const own = Object.getOwnPropertyDescriptor(ipc, 'send');
+  let on = true;
+  const guarded: Send = function (this: unknown, channel, ...args) {
+    // 通り道の名前が変わっても、画面の HTML を送る物は止める
+    const shot = /snapshot/i.test(channel) || typeof (args[0] as { html?: unknown } | null)?.html === 'string';
+    if (!(on && shot && showing())) send.call(this, channel, ...args);
+  };
+  try {
+    ipc.send = guarded;
+  } catch {
+    return failed;
+  }
+  if (ipc.send !== guarded) return failed;
+  // 前の版が残した写しを、使われない空の物で上書きする
+  send.call(ipc, 'startup-snapshot-save', { html: '', layout: '', config: {}, configDir: app.vault.configDir }, false);
+  return {
+    problem: null,
+    forget: () => undefined,
+    restore() {
+      on = false;
+      if (ipc.send !== guarded) return;
+      if (own) Object.defineProperty(ipc, 'send', own);
+      else delete ipc.send;
+    },
+  };
+}
+
+function guardTabs(app: App): SnapshotGuard {
   if (!Platform.isMobile) return { problem: null, ...none };
   const shots = (app.workspace as unknown as { pageSnapshots?: Snapshots }).pageSnapshots;
   if (!shots || typeof shots.snapshotTab !== 'function' || typeof shots.take !== 'function' || typeof shots.dropTabSnapshot !== 'function')

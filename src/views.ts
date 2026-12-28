@@ -1,25 +1,14 @@
 // Obsidian のタブに出す画面。一覧（予備と管理）・1 つの項目・入口のファイル。
 import { FileView, ItemView, Platform, Scope, setIcon, setTooltip, type Menu, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { Id, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
+import { ENTRY_VIEW, readEntry } from './entries.ts';
 import type KinkoPlugin from './main.ts';
 import { mountKinko } from './ui/index.ts';
 import { createItemScreen, type ItemScreen, type Target } from './ui/item-view.ts';
 
 export const VAULT_VIEW = 'kinko-vault';
 export const ITEM_VIEW = 'kinko-item';
-export const ENTRY_VIEW = 'kinko-entry';
 export const ENTRY_EXT = 'kinko';
-
-/** 入口のファイルの中身。項目の番号だけで、名前も本文も入れない */
-export const entryText = (id: Id): string => JSON.stringify({ kinko: 1, item: id }) + '\n';
-export function readEntry(text: string): Id | null {
-  try {
-    const { kinko, item } = JSON.parse(text) as { kinko?: unknown; item?: unknown };
-    return kinko === 1 && typeof item === 'string' && /^[0-9a-f]{32}$/.test(item) ? item : null;
-  } catch {
-    return null;
-  }
-}
 
 /** 画面を閉じる。書きかけの保存が終わるまで、ロックを待たせる */
 async function leave(plugin: KinkoPlugin, ui: KinkoUi | null): Promise<void> {

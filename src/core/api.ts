@@ -130,6 +130,12 @@ export interface KinkoService {
   item(id: Id): ItemInfo | null;
   /** 削除済みで、まだ復元できる項目 */
   trash(): ItemInfo[];
+  /** ごみ箱へ移した時刻。生きている物と、まだ届いていないだけかもしれない物は null */
+  removedAt(id: Id): number | null;
+  /** この端末だけに残す覚え書き。いまの世代の鍵で暗号化する。null は消す。残せなければ失敗にする */
+  keep(text: string | null): Promise<void>;
+  /** 覚え書き。無いか、読めなければ null */
+  kept(): Promise<string | null>;
 
   /** 内容を読む。revId を省くと代表の版。 */
   read(id: Id, revId?: Id): Promise<Uint8Array>;
@@ -210,6 +216,10 @@ export interface NoteEditor {
   reveal(): void;
   /** atEnd は、カーソルの所でなく本文の末尾へ入れる */
   insertSecret(atEnd?: boolean): void;
+  /** 書いている位置 */
+  cursor(): number;
+  /** 本文の一部を書き換え、そこを見える所へ送る。元に戻せる */
+  put(edit: { from: number; to: number; insert: string }): void;
   /** ページ内検索で探す場所 */
   find: FindTarget;
   destroy(): void;
@@ -248,6 +258,8 @@ export interface KinkoHost {
   settings(): { idleMinutes: number; hideSeconds: number; retentionDays: number; openIn: 'read' | 'edit' };
   /** 短い知らせ。項目の名前や中身を入れないこと */
   notice(message: string): void;
+  /** 普段のフォルダーに置いた、入口のファイル。無い版では使わない */
+  entries?: { count(ids: Set<Id>): Promise<number>; /** ごみ箱へ移した物の入口を片付ける */ removed(ids: Set<Id>): void };
   /** 利用者が始めた長い処理が進んだ。途中で自動ロックしないようにする */
   active?(): void;
   /** 値をコピーする。seconds は自動で消すまでの秒数（0 は自動で消さない）、end は消した結果 */
@@ -277,7 +289,7 @@ export interface KinkoHost {
 }
 
 /** コマンドパレットやホットキーから呼ぶ操作 */
-export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'find' | 'toggle-mode' | 'insert-secret' | 'save' | 'trash' | 'settings';
+export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'find' | 'toggle-mode' | 'insert-secret' | 'make-password' | 'save' | 'trash' | 'settings';
 
 /** src/ui/index.ts が公開する関数の型 */
 export interface KinkoUi {

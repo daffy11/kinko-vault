@@ -31,6 +31,8 @@ export interface LocalData {
   ignored?: string[];
   /** 保存できないままロックした時の、書きかけ。その世代の鍵で暗号化してある */
   drafts?: Draft[];
+  /** ごみ箱の物の、入口の場所。戻した時に置き直す。その世代の鍵で暗号化してある */
+  kept?: { epochId: string; sealed: string };
 }
 export interface Draft {
   epochId: string;

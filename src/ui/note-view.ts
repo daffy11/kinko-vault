@@ -4,6 +4,8 @@ import type { FindTarget } from '../core/page-find.ts';
 import { freeName, importFiles, safeName } from './files.ts';
 import { createFindBar } from './find-bar.ts';
 import { readFind } from './find-read.ts';
+import { placePassword, secretRows } from '../core/secrets.ts';
+import { openPasswordSheet } from './password-sheet.ts';
 import { buildSecretCard, hideSecrets, mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
 import { createOwnEditor } from './own-editor.ts';
 import {
@@ -307,6 +309,27 @@ export function mountNoteView(
       if (reading) setMode('edit', true);
       unplace();
       editor?.insertSecret(reading);
+    });
+  }
+
+  /** 作ったパスワードを、空いている欄に入れる。無ければ足す。今ある値は書き換えない */
+  function putPassword(value: string): void {
+    if (isStale() || failed) return host.notice('このノートには入れられませんでした。');
+    whenLoaded(() => {
+      const reading = mode === 'read';
+      const before = current();
+      const edit = placePassword(before, reading || !editor ? -1 : editor.cursor(), value);
+      // 伏せて見せられる所にだけ入れる
+      if (!secretRows(before.slice(0, edit.from) + edit.insert + before.slice(edit.to)).some((r) => r.value === value)) return host.notice('このノートには入れられませんでした。先に「秘密の値の欄を入れる」で欄を作ってください。');
+      if (editor && !reading) editor.put(edit);
+      else {
+        // 閲覧のまま入れる。キーボードも出さない
+        text = before.slice(0, edit.from) + edit.insert + before.slice(edit.to);
+        editor?.setText(text);
+        if (reading) preview?.update((drawn = text));
+      }
+      void save().catch(() => undefined);
+      host.notice('秘密の値の欄に入れました。');
     });
   }
 
@@ -654,7 +677,7 @@ export function mountNoteView(
     },
     commands: () => ({
       ...(!failed && { find: () => whenLoaded(() => finder.open()) }),
-      ...(md && !failed && { 'toggle-mode': toggle, 'insert-secret': insertSecret }),
+      ...(md && !failed && { 'toggle-mode': toggle, 'insert-secret': insertSecret, 'make-password': () => openPasswordSheet(host, putPassword) }),
       ...(mode === 'edit' && loaded && { save: () => void save().catch(() => undefined) }),
     }),
     destroy() {

@@ -569,18 +569,25 @@ export const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
 export const coverLine = (line: string): string =>
   !line.trim() || /^[\s>]*(?:`{3,}|~{3,})/.test(line) ? line : `${/^[^:：]*[:：]\s*/.exec(line)?.[0] ?? CONTAINER.exec(line)?.[0] ?? ''}••••••`;
 /** それぞれの行が、```secret の中かどうか */
-export function secretLines(lines: string[]): boolean[] {
+export const secretLines = (lines: string[]): boolean[] => scanFences(lines).inside;
+/** 本文の終わりまで閉じていない囲みを、閉じる 1 行。無ければ null */
+export const closingFence = (lines: string[]): string | null => scanFences(lines).close;
+function scanFences(lines: string[]): { inside: boolean[]; close: string | null } {
   let fence: string | null = null;
   let secret = false;
-  return lines.map((line) => {
+  let lead = '';
+  const inside = lines.map((line) => {
     const inside = fence !== null && secret;
     const m = /^(`{3,}|~{3,})\s*(\S*)/.exec(line.replace(CONTAINER, ''));
     if (m && fence === null) {
       fence = m[1]!;
       secret = m[2]!.toLowerCase() === 'secret';
+      // 箇条書きの印は、続きの行では空白にする
+      lead = (CONTAINER.exec(line)?.[0] ?? '').replace(/[^\s>]/g, ' ');
     } else if (m && fence !== null && m[1]![0] === fence[0] && m[1]!.length >= fence.length && !m[2]) fence = null;
     return inside;
   });
+  return { inside, close: fence === null ? null : lead + fence };
 }
 
 /** 本文の #タグ と、先頭の設定欄の tags。囲みの中は見ない */

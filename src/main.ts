@@ -4,6 +4,7 @@ import { SecretClipboard } from './clipboard.ts';
 import type { Id, ItemInfo, KinkoHost, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
 import { browserKdf } from './core/kdf-browser.ts';
 import { createKinkoService, type KinkoCore } from './core/service.ts';
+import { Entries, ENTRY_VIEW } from './entries.ts';
 import { obsidianEditor, releaseRendering } from './obsidian-editor.ts';
 import { explorerTree, type Explorer } from './obsidian-explorer.ts';
 import { extendSearch, type GlobalSearch } from './obsidian-search.ts';
@@ -19,7 +20,7 @@ import { mountSearchSection } from './ui/search-section.ts';
 import { mountTree, type TreeState } from './ui/tree.ts';
 import type { Target } from './ui/item-view.ts';
 import { displayName, lockNote, wipeEl } from './ui/types.ts';
-import { ENTRY_EXT, ENTRY_VIEW, entryText, EntryView, ITEM_VIEW, KinkoItemView, KinkoView, VAULT_VIEW, type ItemPane } from './views.ts';
+import { ENTRY_EXT, EntryView, ITEM_VIEW, KinkoItemView, KinkoView, VAULT_VIEW, type ItemPane } from './views.ts';
 
 export default class KinkoPlugin extends Plugin {
   override settings: KinkoSettings = { ...DEFAULTS };
@@ -44,14 +45,17 @@ export default class KinkoPlugin extends Plugin {
   private snapshots: SnapshotGuard | null = null;
   /** サイドバーの木の開き方。項目の番号だけで、名前は持たない */
   private readonly treeState: TreeState = { open: true, expanded: new Set() };
+  private readonly entries = new Entries(this.app, () => this.service, (m) => this.notice(m));
   private unlocking: Promise<boolean> | null = null;
   /** タブごとの、項目を開く操作の番号 */
   private readonly turns = new WeakMap<WorkspaceLeaf, number>();
 
   override async onload(): Promise<void> {
     this.settings = readSettings(await this.loadData());
+    // 鍵の画面の「表示」を押すと、打ちかけのパスワードも普通の字の欄になる
+    const typed = (): boolean => [...document.querySelectorAll<HTMLInputElement>('.kinko-root input')].some((i) => i.value !== '');
+    this.snapshots = guardSnapshots(this.app, () => this.service?.phase() === 'unlocked' || typed());
     await this.openService();
-    this.snapshots = guardSnapshots(this.app);
     this.registerView(VAULT_VIEW, (leaf) => new KinkoView(leaf, this));
     this.registerView(ITEM_VIEW, (leaf) => new KinkoItemView(leaf, this));
     this.registerView(ENTRY_VIEW, (leaf) => new EntryView(leaf, this));
@@ -68,10 +72,12 @@ export default class KinkoPlugin extends Plugin {
       ['search', '金庫の中を探す', 'search', () => void this.openVault('search')],
     ];
     for (const [id, name, icon, otherwise] of anywhere) this.addCommand({ id, name, icon, callback: () => (this.activeUi()?.commands()[id] ?? otherwise)() });
+    this.addCommand({ id: 'from-template', name: 'ひな形から作る', icon: 'layout-template', callback: () => void this.whenUnlocked(() => void this.actions.fromTemplate(null)) });
     const here: [UiCommand, string, string][] = [
       ['find', 'ページ内を検索', 'text-search'],
       ['toggle-mode', '編集と閲覧を切り替える', 'book-open'],
       ['insert-secret', '秘密の値の欄を入れる', 'key-round'],
+      ['make-password', 'パスワードを作る', 'dices'],
     ];
     for (const [id, name, icon] of here)
       this.addCommand({
@@ -152,6 +158,7 @@ export default class KinkoPlugin extends Plugin {
       .catch(() => undefined)
       .finally(() => service.lock());
     this.closePopups();
+    this.entries.stop();
     void this.clipboard.clear();
   }
 
@@ -174,7 +181,9 @@ export default class KinkoPlugin extends Plugin {
       if (ev.type === 'progress' && ev.byUser) this.lastActivity = Date.now();
       if (ev.type === 'drafts' && !this.views().length) this.tellDrafts(ev);
       if (ev.type !== 'progress') this.explorer?.refresh();
+      if (ev.type === 'items' || (ev.type === 'phase' && ev.phase === 'unlocked')) this.entries.soon();
       if (ev.type !== 'phase') return;
+      if (ev.phase !== 'unlocked') this.entries.stop();
       this.generation++;
       if (ev.phase !== 'unlocked') this.closePopups();
       this.lastActivity = Date.now();
@@ -401,14 +410,10 @@ export default class KinkoPlugin extends Plugin {
     });
     const stem = safeName(name ?? '');
     if (!stem || gen !== this.generation) return;
-    const { vault, fileManager } = this.app;
-    const at = fileManager.getNewFileParent('').path;
-    const path = (n: number): string => `${at === '/' ? '' : `${at}/`}${stem}${n > 1 ? ` ${n}` : ''}.${ENTRY_EXT}`;
-    let n = 1;
-    while (vault.getAbstractFileByPath(path(n))) n++;
+    const at = this.app.fileManager.getNewFileParent('').path;
     try {
-      await vault.create(path(n), entryText(item.id));
-      this.notice(`「${at === '/' ? 'Vault の最上位' : at}」に入口を置きました。普段のファイルと同じように、移したり消したりできます。消しても、金庫の中のノートは残ります。`);
+      await this.entries.put(at === '/' ? '' : at, stem, item.id);
+      this.notice(`「${at === '/' ? 'Vault の最上位' : at}」に入口を置きました。普段のファイルと同じように、移したり消したりできます。入口を消しても、金庫の中のノートは残ります。`);
     } catch {
       this.notice('入口を置けませんでした。');
     }
@@ -654,6 +659,7 @@ export default class KinkoPlugin extends Plugin {
       mobile: Platform.isMobile,
       notice: (m) => this.notice(m),
       active: () => (this.lastActivity = Date.now()),
+      entries: { count: (ids) => this.entries.count(ids), removed: (ids) => this.entries.soon(ids) },
       settings: () => ({ ...this.settings, openIn: this.settingsOpenIn() }),
       copySecret: (text) => this.clipboard.copy(text, this.settings.clipboardSeconds),
       menu: (at, entries) => this.menu(at, entries),
