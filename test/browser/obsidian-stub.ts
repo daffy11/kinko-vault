@@ -96,7 +96,18 @@ export class WorkspaceLeaf {
   getViewState(): { type: string; state: object } {
     return { type: this.view?.getViewType() ?? 'empty', state: this.view?.getState() ?? {} };
   }
+  private working = false;
+  /** 本物と同じく、前の切り替えが済むまでの指定は、黙って捨てる */
   async setViewState(s: { type: string; state?: object }): Promise<void> {
+    if (this.working) return;
+    this.working = true;
+    try {
+      await this.change(s);
+    } finally {
+      this.working = false;
+    }
+  }
+  private async change(s: { type: string; state?: object }): Promise<void> {
     if (this.view?.getViewType() !== s.type) {
       const old = this.view;
       await old?.onClose();
@@ -471,7 +482,9 @@ export class Component {
 }
 export class EditorSuggest {}
 export class FuzzySuggestModal {}
-export const MarkdownPreviewRenderer = {};
+export const MarkdownPreviewRenderer = { postProcessors: [] as Fn[], unregisterPostProcessor: (): void => undefined };
+export const MarkdownPreviewView = { postProcess: (): void => undefined };
+export const setTooltip = (el: HTMLElement, text: string): void => el.setAttribute('aria-label', text);
 export class PluginSettingTab {
   containerEl = make('div');
   app: FakeApp;

@@ -143,19 +143,23 @@ interface Stray {
  * 同期ソフトは、フォルダーを「名前 (1)」のように変えることがある。ファイルは変わらないので、1 度読めば覚えておける。
  */
 class Strays {
-  private readonly known = new Map<string, Stray | null>();
+  private readonly known = new Map<string, Stray>();
+  /** 読めなかった数。届いている途中かもしれないので、覚えずに毎回読み直す */
+  unreadable = 0;
   async find(storage: Storage, listing: string[]): Promise<Map<string, Stray>> {
     const paths = listing.filter((p) => p.endsWith('.enc') && !REGULAR.test(p));
+    let bad = 0;
     await pool(paths, 8, async (p) => {
       if (this.known.has(p)) return;
       try {
         const { header: h } = parseContainer(await storage.read(p));
         this.known.set(p, { type: h.type, epochId: h.epoch_id, objectId: h.type === 'data' ? h.object_id : null });
       } catch {
-        this.known.set(p, null);
+        bad++;
       }
     });
-    return new Map(paths.flatMap((p) => (this.known.get(p) ? [[p, this.known.get(p)!] as const] : [])));
+    this.unreadable = bad;
+    return new Map(paths.flatMap((p) => (this.known.has(p) ? [[p, this.known.get(p)!] as const] : [])));
   }
 }
 
@@ -167,6 +171,8 @@ class Epoch {
   /** 読めた版ファイルのパス → rev_id */
   readonly metaFiles = new Map<string, string>();
   readonly unreadable = new Set<string>();
+  /** 整理の前の確かめで、最新の内容が壊れていた項目 */
+  readonly damaged = new Set<string>();
   /** object_id → パス。同期ソフトが作った複製も並べ、前の物から試す */
   objects = new Map<string, string[]>();
   constructor(keys: EpochKeys) {
@@ -297,6 +303,8 @@ class Service implements KinkoCore {
   private localData: LocalData | null = null;
   private itemCache: Map<string, ItemInfo> | null = null;
   private warningList: Warning[] = [];
+  /** 端末の記録を残せなかった */
+  private forgetful = false;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly strays = new Strays();
 
@@ -345,7 +353,7 @@ class Service implements KinkoCore {
         'invalid',
         s.rolledBack
           ? '前に開いた世代より古い金庫のため、変更できません。設定の警告を確かめてください。'
-          : '前の世代を開いているため、変更できません。新しいパスワードで開き直してください。',
+          : 'ここより新しい世代の鍵があるため、変更できません。新しいパスワードで開き直すか、金庫の設定の警告を確かめてください。',
       );
     return s;
   }
@@ -495,7 +503,7 @@ class Service implements KinkoCore {
       const d = this.localData!;
       d.keys = { [file.header.key_id]: await sha256Hex(file.raw) };
       d.ignored = d.ignored?.filter((k) => k !== file.header.key_id);
-      this.o.local.save(d);
+      this.remember();
       this.check(s);
       if (s.passwords > 1 || broken.length) await this.computeWarnings(s);
       await this.applyDrafts(s);
@@ -530,15 +538,21 @@ class Service implements KinkoCore {
     if ('id' in to) draft.baseRevId = to.baseRevId;
     else Object.assign(draft, { name, parentId: to.parentId });
     // 同じノートの物が既にあっても、置き換えない。2 か所で書いていた時や、前の分をまだ戻せていない時に、片方を失うため
-    d.drafts = [...(d.drafts ?? []), draft];
-    this.o.local.save(d);
+    const before = d.drafts;
+    d.drafts = [...(before ?? []), draft];
+    try {
+      this.o.local.save(d);
+    } catch (e) {
+      // 入り切らない物を持ったままだと、この後の記録も全部残せなくなる
+      d.drafts = before;
+      throw e;
+    }
   }
   /** 退避した書きかけを保存する。元の版が最新でなければ、いつもどおり分岐になる。保存できない物は残す */
   private async applyDrafts(s: Session): Promise<void> {
     const d = this.localData!;
     if (!d.drafts?.length || s.readOnly) return;
-    const left: Draft[] = [];
-    let saved = 0;
+    const done = new Set<Draft>();
     for (const x of d.drafts) {
       try {
         const keys = await this.draftKeys(s, x.epochId);
@@ -552,14 +566,15 @@ class Service implements KinkoCore {
           await this.make(s, parent, name, null, payload);
         }
         payload.fill(0);
-        saved++;
+        done.add(x);
       } catch {
-        left.push(x);
+        // 残しておき、次に開いた時にもう一度試す
       }
     }
-    d.drafts = left;
-    this.o.local.save(d);
-    if (saved || left.length) this.emit({ type: 'drafts', saved, left: left.length });
+    // 戻している間に退避された物を、消さない
+    d.drafts = d.drafts.filter((x) => !done.has(x));
+    this.remember();
+    this.emit({ type: 'drafts', saved: done.size, left: d.drafts.length });
   }
   /** 退避した後に、別の端末で暗号化し直していたら、前の世代の鍵で開く */
   private async draftKeys(s: Session, epochId: string): Promise<EpochKeys> {
@@ -579,8 +594,16 @@ class Service implements KinkoCore {
     if (!readOnly && keys.epochNo < this.localData.epochNo) s.readOnly = s.rolledBack = true;
     await this.load(s);
     this.s = s;
-    await this.separateClone(s);
-    this.changed(s);
+    try {
+      await this.separateClone(s);
+      this.changed(s);
+    } catch (e) {
+      // 半端に開いたままだと、次に解除できない
+      s.alive = false;
+      this.s = this.itemCache = null;
+      s.index.drop();
+      throw e;
+    }
     this.setPhase('unlocked');
   }
 
@@ -645,7 +668,10 @@ class Service implements KinkoCore {
     const seen = Object.entries(this.localData!.seen).filter(([id, vv]) => !covers(epoch.itemVv(id), vv)).length;
     add('rollback', seen, `${seen} 件が、この端末で前に見た時より古いか、見当たりません。同期の途中でなければ、古い内容へ戻された可能性があります。`);
     if (s.rolledBack) add('rollback', 1, 'この端末で前に開いた世代より、古い世代の金庫です。古い内容へ戻された可能性があるため、承知するまで変更できません。');
-    add('unreadable', epoch.unreadable.size, `${epoch.unreadable.size} 個のファイルが読めません。同期の途中か、壊れています。自動では消しません。`);
+    const unreadable = epoch.unreadable.size + this.strays.unreadable;
+    add('unreadable', unreadable, `${unreadable} 個のファイルが読めません。同期の途中か、壊れています。自動では消しません。`);
+    add('unreadable', epoch.damaged.size, `${epoch.damaged.size} 件は、最新の内容が途中までしか届いていないか、壊れています。前の版を消さずに残しています。版の履歴から戻せます。`);
+    add('not-remembered', this.forgetful ? 1 : 0, 'この端末の記憶の領域がいっぱいで、「前に見た版」を覚えられません。保存はできていますが、古い内容へ戻された時に気付けないことがあります。');
     if (s.link) {
       const missing = Object.entries(s.link.items).filter(([id, vv]) => !covers(epoch.itemVv(id), vv)).length;
       add('incomplete-epoch', missing, `暗号化し直した項目のうち ${missing} 件が、まだ届いていません。`);
@@ -653,7 +679,7 @@ class Service implements KinkoCore {
     add('damaged-key', s.brokenKeys, '鍵ファイルの片方が壊れていたため、無事な方で開き、控えを作り直しました。');
     add('two-passwords', s.passwords > 1 ? s.passwords : 0, `${s.passwords} 個のパスワードで開ける状態です（2 台で別々に変えた時などに起きます）。もう一度パスワードを変えると、1 つになります。`);
     const rivals = await this.rivals(s);
-    if (s.readOnly && !s.rolledBack) add('newer-epoch', 1, '前の世代を開いています。新しいパスワードで開き直してください。変更はできません。');
+    if (s.readOnly && !s.rolledBack) add('newer-epoch', 1, 'ここより新しい世代の鍵があるため、変更できません。パスワードを変えたか暗号化し直した時は、ロックして新しいパスワードで開き直してください。心当たりが無ければ、誰かが置いた偽の鍵かもしれません。下の「無視する」で続けられます。');
     else if (rivals.newer) add('newer-epoch', 1, '別の端末で、全部が暗号化し直されました。ロックして、新しいパスワードで開き直してください。');
     else if (rivals.tied)
       add('newer-epoch', 1, '2 台で同時に暗号化し直したため、金庫が 2 つに分かれています。もう片方にだけある変更を書き出してから、残す方の端末で、もう一度「全部を暗号化し直す」を行ってください。');
@@ -737,7 +763,7 @@ class Service implements KinkoCore {
     }
     if (!mine.size) return;
     d.deviceId = toHex(randomBytes(8));
-    this.o.local.save(d);
+    this.remember();
     for (const [id, own] of mine) {
       const reached = new Set<Revision>(headsOf(s.epoch.byItem.get(id)!));
       const twins = [...reached].filter((h) => [...reached].some((o) => o.rev_id < h.rev_id && covers(o.vv, h.vv)));
@@ -765,18 +791,27 @@ class Service implements KinkoCore {
     const seen: LocalData['seen'] = {};
     for (const id of s.epoch.byItem.keys()) seen[id] = s.epoch.itemVv(id);
     this.localData = { ...this.localData!, seen, epochNo: s.epoch.keys.epochNo };
-    this.o.local.save(this.localData);
+    this.remember();
     this.warningList = this.warningList.filter((w) => w.kind !== 'rollback');
     this.emit({ type: 'warnings' });
   }
 
+  /** この端末の記録を残す。いっぱいで残せなくても、保存や解除そのものは失敗にしない */
+  private remember(): void {
+    try {
+      this.o.local.save(this.localData!);
+      this.forgetful = false;
+    } catch {
+      this.forgetful = true;
+    }
+  }
   /** 一覧が変わった後の始末。1 項目だけの変化なら itemId を渡す。 */
   private changed(s: Session, itemId?: string): void {
     this.itemCache = null;
     const d = this.localData!;
     for (const id of itemId ? [itemId] : s.epoch.byItem.keys()) d.seen[id] = mergeVv([d.seen[id] ?? {}, s.epoch.itemVv(id)]);
     d.epochNo = Math.max(d.epochNo, s.epoch.keys.epochNo);
-    this.o.local.save(d);
+    this.remember();
     if (this.state === 'unlocked') {
       this.emit({ type: 'items' });
       this.emit({ type: 'warnings' });
@@ -958,7 +993,7 @@ class Service implements KinkoCore {
     const { index } = s;
     index.sync(this.all());
     const unread = [...this.all().values()].filter(
-      (i) => i.kind === 'file' && isText(i.mime) && i.size <= 2_000_000 && !index.hasBody(i.id) && s.epoch.available(this.revision(s, i.id, i.revId).content),
+      (i) => i.kind === 'file' && isText(i.mime, i.name) && i.size <= 2_000_000 && !index.hasBody(i.id) && s.epoch.available(this.revision(s, i.id, i.revId).content),
     );
     if (!unread.length) return;
     let left = unread.length;
@@ -1136,7 +1171,9 @@ class Service implements KinkoCore {
           content = await this.store(s, data, content.mime);
           data.fill(0);
         }
-        await this.commit(s, item, revId ? this.current(s, item) : this.heads(s, item), { ...rev, content, parent_id: parent, deleted: false });
+        // 生きている項目を過去の版へ戻す時は、名前と場所は今のままにする
+        const now = revId && !gone ? this.current(s, item) : null;
+        await this.commit(s, item, now ?? this.heads(s, item), { ...rev, content, name: now?.[0]!.name ?? rev.name, parent_id: now ? now[0]!.parent_id : parent, deleted: false });
       };
       const rev = revId ? this.revision(s, id, revId) : this.lastLive(s, id);
       if (!rev || rev.deleted) throw new KinkoError('not-found', '復元できる版がありません。');
@@ -1160,14 +1197,18 @@ class Service implements KinkoCore {
     const [a, b] = distinctHeads(this.heads(s, id));
     if (!a || !b) throw new KinkoError('invalid', 'この項目は分岐していません。');
     const heads: MergeProposal['heads'] = [this.revInfo(s, a, true), this.revInfo(s, b, true)];
-    if (!a.content || !b.content || !isText(a.content.mime) || !isText(b.content.mime)) return { heads, text: null, clean: false };
-    const [ta, tb] = [await this.readText(id, a.rev_id), await this.readText(id, b.rev_id)];
+    if (!a.content || !b.content || !isText(a.content.mime, a.name) || !isText(b.content.mime, b.name)) return { heads, text: null, clean: false };
+    // 片方の内容が届かない・文字として読めない時も、どちらを残すかは選べるようにする
+    const read = (r: Revision): Promise<string | null> => this.readText(id, r.rev_id).catch(() => null);
+    const [ta, tb] = [await read(a), await read(b)];
+    this.check(s);
+    if (ta === null || tb === null) return { heads, text: null, clean: false };
     const base = s.epoch.byItem
       .get(id)!
       .filter((r) => r.content && s.epoch.available(r.content) && covers(a.vv, r.vv) && covers(b.vv, r.vv))
       .sort((x, y) => (supersedes(x, y) ? -1 : supersedes(y, x) ? 1 : y.modified_at - x.modified_at))[0];
     const label = (r: Revision): string => `${r.device_id === this.localData!.deviceId ? 'この端末' : '別の端末'} ${stamp(r.modified_at)}`;
-    const baseText = base ? await this.readText(id, base.rev_id) : '';
+    const baseText = (base && (await read(base))) ?? '';
     this.check(s);
     const m = merge3(baseText, ta, tb, [label(a), label(b)]);
     return { heads, ...m };
@@ -1209,7 +1250,7 @@ class Service implements KinkoCore {
   private async rememberKey(s: Session, key: { keyId: string; raw: Bytes }): Promise<void> {
     if (!s.alive) return;
     this.localData!.keys = { [key.keyId]: await sha256Hex(key.raw) };
-    this.o.local.save(this.localData!);
+    this.remember();
   }
 
   changePassword(current: string, next: string): Promise<void> {
@@ -1267,7 +1308,7 @@ class Service implements KinkoCore {
         const objects = [...new Map(heads.flatMap((h) => h.content?.segments ?? []).map((g) => [g.id, g])).values()];
         const total = objects.length + heads.length * 2;
         let done = 0;
-        const step = (): void => this.emit({ type: 'progress', label: '全部を暗号化し直しています', done: ++done, total });
+        const step = (): void => this.emit({ type: 'progress', label: '全部を暗号化し直しています', done: ++done, total, byUser: true });
         await pool(objects, 2, async (g) => {
           const payload = await old.readSegment(this.storage, g, old.objects.get(g.id)!);
           await put(dataPath(keys.epochId, g.id), await sealFile(keys, { type: 'data', object_id: g.id }, payload));
@@ -1388,6 +1429,15 @@ class Service implements KinkoCore {
     });
   }
 
+  private async intact(s: Session, id: string, heads: Revision[]): Promise<boolean> {
+    try {
+      for (const h of heads) if (h.content) (await s.epoch.readContent(this.storage, h.content)).fill(0);
+      return true;
+    } catch (e) {
+      if (e instanceof KinkoError && e.code !== 'io') s.epoch.damaged.add(id);
+      return false;
+    }
+  }
   prune({ retentionDays }: PruneOptions): Promise<number> {
     return this.exclusive(async () => {
       const s = this.need();
@@ -1395,16 +1445,26 @@ class Service implements KinkoCore {
       const { epoch } = s;
       const now = this.now();
       const doomed: Revision[] = [];
-      for (const revs of epoch.byItem.values()) {
+      const told = epoch.damaged.size;
+      epoch.damaged.clear();
+      for (const [id, revs] of [...epoch.byItem]) {
         if (!headsOf(revs).every((h) => epoch.available(h.content))) continue; // 最新の内容がそろうまで、古い物を消さない
+        const old: Revision[] = [];
         for (const r of revs) {
           const over = revs.filter((o) => supersedes(o, r));
           if (!over.length) continue;
           const replacedAt = Math.min(...over.map((o) => o.modified_at));
           // 続けて保存した途中の版は 7 日で間引く。別の端末が、それを元に書いて同期する前に消さないよう、短くしすぎない
           const draft = over.some((o) => o.device_id === r.device_id && !o.deleted && !r.deleted && o.modified_at - r.modified_at < 600_000 && now - o.modified_at > 7 * DAY);
-          if (now - replacedAt > retentionDays * DAY || draft) doomed.push(r);
+          if (now - replacedAt > retentionDays * DAY || draft) old.push(r);
         }
+        // ファイルがあっても、途中で切れているか壊れていることがある。残す物が本当に読める時だけ、古い物を消す
+        if (old.length && (await this.intact(s, id, headsOf(revs)))) doomed.push(...old);
+        this.check(s);
+      }
+      if (told || epoch.damaged.size) {
+        await this.computeWarnings(s);
+        this.emit({ type: 'warnings' });
       }
       if (!doomed.length) return 0;
       const gone = new Set(doomed.map((r) => r.rev_id));

@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
-import { tagAt } from '../core/search.ts';
+import { secretLines, tagAt } from '../core/search.ts';
 import { secretText } from './find-read.ts';
 import {
   clearEl,
@@ -15,9 +15,9 @@ import {
   isExternalLikeHref,
   isImageMime,
   isVideoMime,
-  resolveVaultItemByName,
   safeDecodeURIComponent,
   setIconButton,
+  vaultNames,
 } from './types.ts';
 
 export interface PreviewHandle {
@@ -34,6 +34,8 @@ interface ImageSlotSpec {
 export interface PreviewCallbacks {
   openItem(id: Id): void;
   openTag(tag: string): void;
+  /** このノートのあるフォルダー。同じ名前の物がいくつもある時に、近い方を選ぶ */
+  near(): Id | null;
   /** チェックリストの印を押した。line は本文の行番号（0 から） */
   toggleTask(line: number): void;
 }
@@ -197,13 +199,14 @@ export function mountMarkdownPreview(
 
     const slots: ImageSlotSpec[] = [];
     const md = createMarkdownEngine(slots);
+    const find = vaultNames(service.items(), on.near());
 
     const prose = el('div', 'kinko-prose markdown-rendered');
     // markdown-it (html: false) の出力だけを innerHTML へ入れる
     prose.innerHTML = md.render(markdownText);
 
     // 1. ```secret``` ブロックを伏せ字カードへ置き換える
-    const secretCodes = prose.querySelectorAll('pre > code.language-secret');
+    const secretCodes = prose.querySelectorAll('pre > code[class~="language-secret" i]');
     for (let i = 0; i < secretCodes.length; i++) {
       const codeEl = secretCodes[i];
       const preEl = codeEl?.parentElement;
@@ -221,14 +224,14 @@ export function mountMarkdownPreview(
       const idx = Number(slotEl.dataset.kinkoSlot ?? '-1');
       const spec = slots[idx];
       if (!spec) continue;
-      hydrateEmbedSlot(slotEl, spec, service, host, cleanups, on.openItem);
+      hydrateEmbedSlot(slotEl, spec, find, service, host, cleanups, on.openItem);
     }
 
     // 3. リンクを検証し、金庫内リンク（[[名前]]・[名前](メモ.md)）と許可済み外部リンク (http/https/mailto) だけ有効化する
     const links = prose.querySelectorAll<HTMLAnchorElement>('a');
     const bindVaultLink = (a: HTMLAnchorElement, rawTarget: string) => {
       const targetName = safeDecodeURIComponent(rawTarget);
-      const target = resolveVaultItemByName(service.items(), targetName);
+      const target = find(targetName);
       a.removeAttribute('href');
       a.tabIndex = 0;
       a.setAttribute('role', 'button');
@@ -308,6 +311,7 @@ export function mountMarkdownPreview(
 function hydrateEmbedSlot(
   slotEl: HTMLElement,
   spec: ImageSlotSpec,
+  find: (name: string) => ItemInfo | null,
   service: KinkoService,
   host: KinkoHost,
   cleanups: (() => void)[],
@@ -321,7 +325,7 @@ function hydrateEmbedSlot(
     slotEl.replaceWith(blocked);
     return;
   }
-  const target = resolveVaultItemByName(service.items(), decodedSrc);
+  const target = find(decodedSrc);
   if (!target) {
     slotEl.replaceWith(el('div', 'kinko-embed-note', `金庫の中に見つかりません: ${spec.alt || decodedSrc}`));
     return;
@@ -376,7 +380,32 @@ export function renderEmbed(box: HTMLElement, target: ItemInfo, alt: string, ser
   };
 }
 
+/** 版の本文を、そのまま見せる。秘密の値は伏せ、押した時だけ出す */
+export function plainText(text: string): HTMLElement {
+  const box = el('div');
+  const pre = el('pre', 'kinko-merge-pre', text);
+  box.append(pre);
+  const lines = text.split('\n');
+  const secret = secretLines(lines);
+  const covered = lines.map((l, i) => (!secret[i] || !l.trim() || /^[\s>]*(?:`{3,}|~{3,})/.test(l) ? l : `${/^[^:：]*[:：]\s*/.exec(l)?.[0] ?? ''}••••••`)).join('\n');
+  if (covered === text) return box;
+  const btn = el('button', 'kinko-btn', '秘密の値を表示');
+  btn.type = 'button';
+  btn.addEventListener('click', () => {
+    const show = pre.textContent === covered;
+    pre.textContent = show ? text : covered;
+    btn.textContent = show ? '秘密の値を隠す' : '秘密の値を表示';
+  });
+  pre.textContent = covered;
+  box.prepend(btn);
+  return box;
+}
+
 const HIDDEN = '••••••••••';
+/** 見せている秘密の値を、全部伏せる */
+export function hideSecrets(root: HTMLElement): void {
+  for (const eye of root.querySelectorAll<HTMLElement>('.kinko-secret-eye[aria-pressed="true"]')) eye.click();
+}
 const IDLE = '値は、押すまで隠しています';
 
 /** ```secret の中身。1 行が「項目名: 値」。状態は上の決まった欄にだけ出し、押しても行がずれない */

@@ -734,6 +734,11 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 
 /* ---- ノートなどの詳細 ---- */
 
+/* ノートごとの箱。裏へ外して、保存が済むまで持っておくための物で、並べ方には関わらない */
+.kinko-root .kinko-slot {
+  display: contents;
+}
+
 .kinko-root .kinko-detail {
   position: relative;
   display: flex;

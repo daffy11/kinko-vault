@@ -20,6 +20,7 @@ const LABELS: Record<Warning['kind'], string> = {
   'unknown-epoch': '確かめられない世代',
   'two-passwords': 'パスワードが 2 つ',
   'damaged-key': '壊れた鍵ファイル',
+  'not-remembered': 'この端末の記憶がいっぱい',
 };
 
 export function mountSettingsView(

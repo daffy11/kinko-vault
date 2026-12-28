@@ -159,9 +159,9 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
     find: () => options.onFind(),
     replace: () => replace(view),
   };
-  const insertSecret = (): void => {
+  const insertSecret = (atEnd = false): void => {
     const { doc, selection } = view.state;
-    const line = doc.lineAt(selection.main.head);
+    const line = doc.lineAt(atEnd ? doc.length : selection.main.head);
     const head = line.text.trim() ? '\n' : '';
     const at = line.text.trim() ? line.to : line.from;
     const text = `${head}\`\`\`secret\nID: \nパスワード: \n\`\`\`\n`;
@@ -189,7 +189,7 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
             ['check-square', 'チェックリスト', run.check!],
             ['list', '箇条書き', run.list!],
             ['heading', '見出し', run.heading!],
-            ['key-round', '秘密の値の欄を入れる', insertSecret],
+            ['key-round', '秘密の値の欄を入れる', () => insertSecret()],
             null,
             ['bold', '太字', run.bold!],
           ] as ([string, string, () => void] | null)[])

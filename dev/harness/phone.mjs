@@ -95,7 +95,7 @@ const SCREENS = [
   ['15 履歴', 'demo', async (p) => {
     await read(p, '移行チェックリスト.md');
     await button(p, 'このノートの操作');
-    await pick(p, '版の履歴');
+    await pick(p, '以前の版を見る');
     await p.waitForSelector('.kinko-history-row');
     await p.click('.kinko-history-row >> nth=1');
     await p.waitForSelector('.kinko-history-content .kinko-merge-pre');
@@ -107,7 +107,7 @@ const SCREENS = [
   ['20 書き出しの確認', 'demo', async (p) => {
     if (!(await p.isVisible('.kinko-audio-player'))) await open(p, '音声メモ.wav');
     await button(p, 'このファイルの操作');
-    await pick(p, '端末へ書き出す');
+    await pick(p, '暗号化を外して書き出す');
     await p.waitForSelector('.modal');
   }],
   ['21 名前を付ける', 'demo', async (p) => {

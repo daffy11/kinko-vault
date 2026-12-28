@@ -1,4 +1,7 @@
 import type { Id, ItemInfo, KinkoHost, KinkoService, MergeProposal, RevisionInfo } from '../core/api.ts';
+import { secretLines } from '../core/search.ts';
+import { freeName } from './files.ts';
+import { plainText } from './markdown-preview.ts';
 import type { ModalController } from './modal.ts';
 import {
   clearEl,
@@ -14,6 +17,8 @@ import {
 } from './types.ts';
 
 export interface SubViewHandle {
+  /** 統合案の書きかけがあれば、別のノートに保存する */
+  flush?(orStash?: boolean): Promise<void>;
   destroy(): void;
 }
 
@@ -41,6 +46,9 @@ export function mountMergeView(
     return destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
   }
 
+  let busy = false;
+  let keep: ((orStash?: boolean) => Promise<void>) | null = null;
+  let discard: (() => Promise<void>) | null = null;
   void (async () => {
     try {
       const proposal: MergeProposal = await service.proposeMerge(item.id);
@@ -105,6 +113,32 @@ export function mountMergeView(
         textarea.rows = 12;
         textarea.value = proposal.text;
         textarea.setAttribute('aria-label', '統合案の本文');
+        let start = proposal.text;
+        let kept: { id: Id; rev: Id } | null = null;
+        keep = async (orStash) => {
+          const text = textarea.value;
+          if (busy || isStale() || text === start) return;
+          const data = new TextEncoder().encode(text);
+          const shown = displayName(item);
+          const name = freeName(service, item.parentId, `${shown}（統合の書きかけ）${item.name.slice(shown.length)}`);
+          try {
+            if (kept) kept.rev = await service.write(kept.id, kept.rev, data);
+            else {
+              const id = await service.createFile(item.parentId, name, item.mime, data);
+              kept = { id, rev: service.item(id)!.revId };
+              host.notice('統合の書きかけを、同じフォルダーの別のノートに保存しました。');
+            }
+          } catch (e) {
+            if (!orStash || service.phase() !== 'unlocked') throw e;
+            await service.stash({ name, parentId: item.parentId }, data);
+            host.notice('統合の書きかけを保存できなかったため、暗号化して、この端末に残しました。次に開いた時に保存します。');
+          }
+          start = text;
+        };
+        // 統合できたら、控えは要らない
+        discard = async () => {
+          if (kept) await service.remove(kept.id).catch(() => undefined);
+        };
 
         const saveMergeBtn = el('button', 'kinko-btn mod-cta', '統合案を保存');
         saveMergeBtn.type = 'button';
@@ -113,6 +147,16 @@ export function mountMergeView(
         });
 
         mergeSection.append(heading, statusBanner, textarea, saveMergeBtn);
+        if (secretLines(proposal.text.split('\n')).some(Boolean)) {
+          textarea.hidden = true;
+          const show = el('button', 'kinko-btn', '秘密の値を含む本文を表示して直す');
+          show.type = 'button';
+          show.addEventListener('click', () => {
+            textarea.hidden = false;
+            show.remove();
+          });
+          textarea.before(show);
+        }
         body.append(mergeSection);
       }
     } catch (err) {
@@ -128,7 +172,6 @@ export function mountMergeView(
     }
   })();
 
-  let busy = false;
   async function runResolve(
     how: { keep: Id } | { text: string } | { both: true },
     shown: Id[],
@@ -138,6 +181,7 @@ export function mountMergeView(
     busy = true;
     try {
       await service.resolve(item.id, how, shown);
+      await discard?.();
       if (isStale()) return;
       host.notice(successMsg);
       onDone();
@@ -150,8 +194,10 @@ export function mountMergeView(
   }
 
   return {
+    flush: async (orStash) => keep?.(orStash),
     destroy() {
       destroyed = true;
+      keep = discard = null;
       clearEl(container);
     },
   };
@@ -179,8 +225,7 @@ function buildHeadCard(
   card.append(head, meta);
 
   if (textContent !== null) {
-    const pre = el('pre', 'kinko-merge-pre', textContent);
-    card.append(pre);
+    card.append(plainText(textContent));
   } else if (!rev.available) {
     card.append(el('div', 'kinko-empty-line', 'この版のデータはまだ届いていません（同期待ち）。'));
   } else if (rev.deleted) {
@@ -215,7 +260,7 @@ export function mountHistoryView(
 
   const root = el('div', 'kinko-detail');
   const bar = detailBar(host, displayName(item), onDone);
-  bar.status.textContent = '版の履歴';
+  bar.status.textContent = '以前の版を見る・戻す';
 
   const layout = el('div', 'kinko-history-layout');
   const listCol = el('div', 'kinko-history-list');
@@ -303,7 +348,7 @@ export function mountHistoryView(
         const text = await service.readText(item.id, rev.revId);
         if (isStale() || selectedRevId !== rev.revId) return;
         clearEl(contentBox);
-        contentBox.append(el('pre', 'kinko-merge-pre', text));
+        contentBox.append(plainText(text));
       } else if (isImageMime(rev.mime, rev.name)) {
         const handle = await service.blobUrl(item.id, rev.revId);
         if (isStale() || selectedRevId !== rev.revId) {

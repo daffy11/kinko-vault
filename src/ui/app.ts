@@ -5,7 +5,8 @@ import { mountAuthView, type AuthViewHandle } from './auth-view.ts';
 import { mountMediaView, type MediaViewHandle } from './media-view.ts';
 import { mountHistoryView, mountMergeView, type SubViewHandle } from './merge-history-view.ts';
 import { createModalController } from './modal.ts';
-import { mountNoteView, type NewNote, type NoteViewHandle } from './note-view.ts';
+import { createNoteKeeper, type KeptNote } from './note-keeper.ts';
+import { mountNoteView, type NewNote } from './note-view.ts';
 import { mountSettingsView, type SettingsViewHandle } from './settings-view.ts';
 import { mountSidebar, itemIcon, type ListHandle } from './sidebar.ts';
 import { clearEl, el, extensionTag, formatAgo, icon, isTextItem, lockNote, shortName, textButton, wipeEl } from './types.ts';
@@ -13,7 +14,7 @@ import { clearEl, el, extensionTag, formatAgo, icon, isTextItem, lockNote, short
 /** いま右側（狭い画面では手前）に出している物 */
 type Detail =
   | { kind: 'home' }
-  | { kind: 'note'; view: NoteViewHandle }
+  | ({ kind: 'note' } & KeptNote)
   | { kind: 'media'; id: Id; view: MediaViewHandle }
   | { kind: 'sub'; id: Id; view: SubViewHandle }
   | { kind: 'settings'; view: SettingsViewHandle };
@@ -39,18 +40,19 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   cover.hidden = true;
   cover.append(icon(host, 'lock'), el('div', '', '金庫の中身を隠しています'));
   const modal = createModalController(host);
+  const keeper = createNoteKeeper(host);
+  const flush = async (orStash?: boolean): Promise<void> => void (await Promise.all([keeper.flush(orStash), detail.kind === 'note' ? detail.view.flush(orStash) : detail.kind === 'sub' && detail.view.flush?.(orStash)]));
   const getGeneration = (): number => generation;
   const actions = createActions(
     service,
     host,
     modal,
     {
-      open: (id, edit) => void open(id, edit),
-      newNote: (into) => void newNote(into),
+      open,
+      newNote: (into) => newNote(into),
       openMerge,
       openHistory,
-      showing: (id) => detailId() === id,
-      save: async () => (host.saveAll ? host.saveAll() : detail.kind === 'note' ? detail.view.flush() : undefined),
+      save: () => host.saveAll?.() ?? flush(),
       removed() {
         const id = detailId();
         if (!id || service.item(id)) return;
@@ -63,7 +65,6 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   const { change, chooseFiles, takeFiles, addEntries, exportItem } = actions;
   root.append(content, cover, actions.picker);
   container.append(root);
-  const live = (gen: number): boolean => !destroyed && gen === generation && service.phase() === 'unlocked';
   const setPane = (pane: 'list' | 'detail'): void => void (root.dataset.pane = pane);
   setPane('list');
 
@@ -74,15 +75,17 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     detail = { kind: 'home' };
     if (main) clearEl(main);
   }
-  /** 編集中の内容を保存してから移る。保存できなければ移らない（知らせは編集画面が出す） */
-  async function leave(): Promise<number | null> {
-    const gen = generation;
-    try {
-      if (detail.kind === 'note') await detail.view.flush();
-    } catch {
-      return null;
+  /** いまの項目を画面から外す。書きかけの保存は、裏で続ける。ロック中は false */
+  function leave(): boolean {
+    if (destroyed || service.phase() !== 'unlocked' || !main) return false;
+    if (detail.kind === 'sub') void detail.view.flush?.(true).catch(() => host.notice('統合の書きかけを保存できませんでした。'));
+    if (detail.kind === 'note') {
+      const { box, view } = detail;
+      detail = { kind: 'home' };
+      keeper.leave({ box, view });
     }
-    return live(gen) && main ? gen : null;
+    dropDetail();
+    return true;
   }
   const detailId = (): Id | null => (detail.kind === 'note' ? detail.view.itemId() : detail.kind === 'media' || detail.kind === 'sub' ? detail.id : null);
 
@@ -100,12 +103,12 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
       b.append(icon(host, itemIcon(item)), el('span', 'kinko-name', shortName(item)));
       if (extensionTag(item)) b.append(el('span', 'kinko-ext', extensionTag(item)));
       b.append(el('span', 'kinko-hit-meta', formatAgo(item.modifiedAt)));
-      b.addEventListener('click', () => void open(item.id));
+      b.addEventListener('click', () => open(item.id));
       rows.append(b);
     }
     const actions = el('div', 'kinko-btn-row');
     actions.append(
-      textButton('新規ノート', () => void newNote(null), 'mod-cta'),
+      textButton('新規ノート', () => newNote(null), 'mod-cta'),
       textButton('ファイルを取り込む', () => chooseFiles(null)),
     );
     box.append(rows, actions);
@@ -118,96 +121,103 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
       .filter((i) => i.kind === 'file')
       .sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || b.modifiedAt - a.modifiedAt);
   }
-  async function back(): Promise<void> {
-    if ((await leave()) === null) return;
+  function back(): void {
+    if (!leave()) return;
     // 2 列の時は一覧が見えたままなので、詳細を閉じるだけ
     setPane('list');
     showHome();
   }
 
-  async function open(id: Id, edit = false): Promise<void> {
+  function open(id: Id, edit = false): void {
     if (destroyed || service.phase() !== 'unlocked' || !main) return;
     if (detail.kind !== 'sub' && detailId() === id) {
       setPane('detail');
       if (edit && detail.kind === 'note') detail.view.edit();
       return;
     }
-    if ((await leave()) === null) return;
+    if (!leave()) return;
     const item = service.item(id);
     if (item?.kind !== 'file') return showHome();
-    dropDetail();
     recents = [id, ...recents.filter((r) => r !== id)].slice(0, 50);
     if (isTextItem(item)) mountNote(item, edit);
-    else detail = { kind: 'media', id, view: mountMediaView(main, item, service, host, { back: () => void back(), openMerge, exportItem, itemMenu, lock: lockHere() }, getGeneration) };
+    else detail = { kind: 'media', id, view: mountMediaView(main, item, service, host, { back, openMerge, exportItem, itemMenu: hereMenu, lock: lockHere() }, getGeneration) };
     list?.select(id);
     setPane('detail');
   }
-  async function newNote(parentId: Id | null, name = ''): Promise<void> {
-    if ((await leave()) === null) return;
-    dropDetail();
+  function newNote(parentId: Id | null, name = ''): void {
+    if (!leave()) return;
     list?.select(null);
     setPane('detail');
     mountNote({ name, parentId });
   }
   function mountNote(start: ItemInfo | NewNote, edit = false): void {
+    const kept = 'id' in start && keeper.take(start.id);
+    if (kept) {
+      main!.append(kept.box);
+      detail = { kind: 'note', ...kept };
+      if (edit) kept.view.edit();
+      return;
+    }
+    const box = el('div', 'kinko-slot');
+    main!.append(box);
     const view = mountNoteView(
-      main!,
+      box,
       start,
       service,
       host,
       {
-        back: () => void back(),
-        openItem: (id) => void open(id),
+        back,
+        openItem: (id) => open(id),
         openTag(tag) {
           setPane('list');
           list?.search(tag);
         },
         openMerge,
-        itemMenu,
+        itemMenu: hereMenu,
         created(id) {
           recents = [id, ...recents];
-          list?.select(id);
+          // 別の項目へ移った後に、裏で保存が済んだ分では、一覧の印を動かさない
+          if (detail.kind === 'note' && detail.box === box) list?.select(id);
         },
         lock: lockHere(),
       },
       getGeneration,
     );
-    detail = { kind: 'note', view };
+    detail = { kind: 'note', box, view };
     if (edit) view.edit();
   }
   function openMerge(id: Id): void {
-    void sub(id, (item) => mountMergeView(main!, item, service, host, () => void open(id), getGeneration));
+    sub(id, (item) => mountMergeView(main!, item, service, host, () => open(id), getGeneration));
   }
   function openHistory(id: Id): void {
-    void sub(id, (item) => mountHistoryView(main!, item, service, host, modal, () => void open(id), getGeneration));
+    sub(id, (item) => mountHistoryView(main!, item, service, host, modal, () => open(id), getGeneration));
   }
-  async function sub(id: Id, mount: (item: ItemInfo) => SubViewHandle): Promise<void> {
-    if ((await leave()) === null) return;
+  function sub(id: Id, mount: (item: ItemInfo) => SubViewHandle): void {
     const item = service.item(id);
-    if (!item) return;
-    dropDetail();
+    if (!item || !leave()) return;
     detail = { kind: 'sub', id, view: mount(item) };
     list?.select(id);
     setPane('detail');
   }
-  async function openSettings(): Promise<void> {
-    if ((await leave()) === null) return;
-    dropDetail();
+  function openSettings(): void {
+    if (!leave()) return;
     list?.select(null);
-    detail = { kind: 'settings', view: mountSettingsView(main!, service, host, modal, () => void back(), getGeneration) };
+    detail = { kind: 'settings', view: mountSettingsView(main!, service, host, modal, back, getGeneration) };
     setPane('detail');
   }
 
   function itemMenu(item: ItemInfo, at: MouseEvent | HTMLElement): void {
     const entries = actions.itemEntries(item);
-    // 開いているノートなら、その中を探せる
-    const find = detail.kind === 'note' && detail.view.itemId() === item.id && detail.view.commands().find;
-    if (entries.length) host.menu(at, find ? [{ title: 'ページ内を検索', icon: 'text-search', run: find }, 'line', ...entries] : entries);
+    if (entries.length) host.menu(at, entries);
+  }
+  /** 開いている画面の「…」 */
+  function hereMenu(item: ItemInfo | null, at: HTMLElement): void {
+    host.menu(at, actions.hereEntries(item, detail.kind === 'note' ? { mode: detail.view.markdown ? detail.view.mode() : null, run: detail.view.commands() } : null));
   }
   function moreMenu(at: HTMLElement): void {
     const count = service.warnings().length;
     host.menu(at, [
-      { title: count ? `金庫の設定（警告 ${count} 件）` : '金庫の設定', icon: count ? 'alert-triangle' : 'settings', ...(count && { tone: 'warn' as const }), run: () => void openSettings() },
+      { title: count ? `金庫の設定（警告 ${count} 件）` : '金庫の設定', icon: count ? 'alert-triangle' : 'settings', ...(count && { tone: 'warn' as const }), run: openSettings },
       { title: '同期を読み直す', icon: 'refresh-cw', run: () => void change(() => service.refresh(), '同期の最新の状態を読みました。', '読み直せませんでした。') },
       { title: 'ごみ箱', icon: 'trash-2', run: () => list?.showTrash() },
       'line',
@@ -221,7 +231,8 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   async function lock(): Promise<void> {
     if (service.phase() !== 'unlocked') return;
     try {
-      if (detail.kind === 'note') await detail.view.flush();
+      // ほかのタブの書きかけも、全部保存してから
+      await (host.saveAll?.() ?? flush());
     } catch {
       return host.notice('書きかけを保存できないため、ロックしていません。空き容量などを確かめてください。');
     }
@@ -236,6 +247,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     // 先に文字を消す。外した要素への参照がどこかに残っていても、名前や本文は読めない
     wipeEl(content);
     dropDetail();
+    keeper.wipe();
     list?.destroy();
     auth?.destroy();
     list = auth = main = null;
@@ -263,8 +275,8 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
       service,
       host,
       {
-        open: (id) => void open(id),
-        newNote: (parentId, name) => void newNote(parentId, name),
+        open: (id) => open(id),
+        newNote,
         itemMenu,
         addMenu: (at) => host.menu(at, addEntries(null)),
         moreMenu,
@@ -319,9 +331,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   render(phase, true);
 
   return {
-    async flush(orStash) {
-      if (detail.kind === 'note') await detail.view.flush(orStash);
-    },
+    flush,
     cover(on) {
       if (on === covered) return;
       covered = on;
@@ -329,7 +339,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
       root.classList.toggle('kinko-is-covered', on);
       if (on) host.closePopups();
     },
-    open: (id) => void open(id),
+    open: (id) => open(id),
     findTag(tag) {
       setPane('list');
       list?.search(tag);
@@ -337,7 +347,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     commands() {
       if (phase !== 'unlocked' || covered) return {};
       return {
-        'new-note': () => void newNote(null),
+        'new-note': () => newNote(null),
         'add-photo': () => chooseFiles(null, 'image/*'),
         search() {
           setPane('list');
@@ -347,7 +357,7 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
           setPane('list');
           list?.showTrash();
         },
-        settings: () => void openSettings(),
+        settings: openSettings,
         ...(detail.kind === 'note' && detail.view.commands()),
       };
     },

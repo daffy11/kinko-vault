@@ -1,4 +1,5 @@
-import type { BlobHandle, ErrorCode, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
+import type { Id, BlobHandle, ErrorCode, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
+import { isText } from '../core/mime.ts';
 
 export type SortMode = 'name-asc' | 'name-desc' | 'modified-desc' | 'modified-asc';
 
@@ -245,10 +246,10 @@ export function formatAgo(ms: number, now = Date.now()): string {
   return formatDateTime(ms).slice(0, 10);
 }
 
-/** 自動でロックするまでの目安。例: 操作しないと 5 分、画面を離れると 60 秒でロック */
+/** 自動でロックするまでの目安。例: 操作しないと 5 分、画面が見えなくなると 60 秒でロック */
 export function lockNote(host: KinkoHost): string {
   const s = host.settings();
-  return `操作しないと ${s.idleMinutes} 分、画面を離れると${s.hideSeconds ? ` ${s.hideSeconds} 秒` : 'すぐ'}でロック`;
+  return `操作しないと ${s.idleMinutes} 分、画面が見えなくなると${s.hideSeconds ? ` ${s.hideSeconds} 秒` : 'すぐ'}でロック`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -281,23 +282,7 @@ export function isMarkdownItem(item: ItemInfo): boolean {
   return lower.endsWith('.md') || lower.endsWith('.markdown');
 }
 
-export function isTextItem(item: ItemInfo): boolean {
-  if (item.kind !== 'file') return false;
-  if (isMarkdownItem(item)) return true;
-  const mime = (item.mime ?? '').toLowerCase();
-  if (mime.startsWith('text/')) return true;
-  if (mime === 'application/json' || mime === 'application/xml') return true;
-  const lower = item.name.toLowerCase();
-  return (
-    lower.endsWith('.txt') ||
-    lower.endsWith('.json') ||
-    lower.endsWith('.csv') ||
-    lower.endsWith('.yaml') ||
-    lower.endsWith('.yml') ||
-    lower.endsWith('.toml') ||
-    lower.endsWith('.ini')
-  );
-}
+export const isTextItem = (item: ItemInfo): boolean => item.kind === 'file' && (isMarkdownItem(item) || isText(item.mime, item.name));
 
 export function isImageMime(mime: string | null, name: string): boolean {
   const m = (mime ?? '').toLowerCase();
@@ -336,36 +321,38 @@ export function normalizeLookupName(name: string): string {
   return name.normalize('NFC').trim().toLowerCase();
 }
 
-export function resolveVaultItemByName(items: ItemInfo[], rawTarget: string): ItemInfo | null {
-  const cleaned = rawTarget.split('#')[0]?.trim() ?? '';
-  if (!cleaned) return null;
-  const targetNorm = normalizeLookupName(cleaned);
-  const targetWithMd = targetNorm.endsWith('.md') ? targetNorm : `${targetNorm}.md`;
-
-  // 1. そのままの名前で完全一致
-  for (const item of items) {
-    if (item.kind !== 'file') continue;
-    const itemNorm = normalizeLookupName(item.name);
-    if (itemNorm === targetNorm) return item;
+/**
+ * [[名前]] や ![[名前]] の指す物を探す。そのままの名前、.md を補った名前、「フォルダー/名前」の順に見る。
+ * 同じ名前がいくつもあれば、書かれたフォルダーに合う物、同じフォルダー（near）の物を先に選ぶ。
+ */
+export function vaultNames(items: ItemInfo[], near: Id | null): (name: string) => ItemInfo | null {
+  const byName = new Map<string, ItemInfo[]>();
+  const byId = new Map(items.map((i) => [i.id, i]));
+  for (const i of items) {
+    if (i.kind !== 'file') continue;
+    const key = normalizeLookupName(i.name);
+    const list = byName.get(key);
+    if (list) list.push(i);
+    else byName.set(key, [i]);
   }
-  // 2. .md を補って一致
-  for (const item of items) {
-    if (item.kind !== 'file') continue;
-    const itemNorm = normalizeLookupName(item.name);
-    if (itemNorm === targetWithMd) return item;
-  }
-  // 3. パス末尾のファイル名で一致
-  const slashIdx = targetNorm.lastIndexOf('/');
-  if (slashIdx >= 0) {
-    const base = targetNorm.slice(slashIdx + 1);
-    const baseMd = base.endsWith('.md') ? base : `${base}.md`;
-    for (const item of items) {
-      if (item.kind !== 'file') continue;
-      const itemNorm = normalizeLookupName(item.name);
-      if (itemNorm === base || itemNorm === baseMd) return item;
-    }
-  }
-  return null;
+  return (raw) => {
+    const parts = normalizeLookupName(raw.split('#')[0] ?? '').split('/').filter(Boolean);
+    const base = parts.pop();
+    if (!base) return null;
+    const found = byName.get(base) ?? byName.get(`${base}.md`) ?? [];
+    if (found.length < 2) return found[0] ?? null;
+    const under = (i: ItemInfo): boolean => {
+      let up = i.parentId ? byId.get(i.parentId) : undefined;
+      for (const name of [...parts].reverse()) {
+        if (!up || normalizeLookupName(up.name) !== name) return false;
+        up = up.parentId ? byId.get(up.parentId) : undefined;
+      }
+      return true;
+    };
+    const fits = parts.length ? found.filter(under) : [];
+    const from = fits.length ? fits : found;
+    return from.find((i) => i.parentId === near) ?? from[0]!;
+  };
 }
 
 export function isAllowedExternalUrl(url: string): boolean {

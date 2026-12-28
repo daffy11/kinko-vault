@@ -1,10 +1,12 @@
 // 1 つの項目を、普段のノートと同じ「タブ」で見せる画面。上の帯は出さず、操作は Obsidian の「…」にまとめる。
-import type { Id, KinkoHost, KinkoService, KinkoUi, VaultEvent, VaultPhase } from '../core/api.ts';
+import type { Id, KinkoHost, KinkoService, KinkoUi, UiCommand, VaultEvent, VaultPhase } from '../core/api.ts';
 import { mountMediaView, type MediaViewHandle } from './media-view.ts';
 import { mountHistoryView, mountMergeView, type SubViewHandle } from './merge-history-view.ts';
+import type { NoteActs } from './actions.ts';
 import { createModalController } from './modal.ts';
-import { mountNoteView, type NoteViewHandle } from './note-view.ts';
-import { clearEl, displayName, el, icon, isTextItem, textButton, wipeEl } from './types.ts';
+import { createNoteKeeper, type KeptNote } from './note-keeper.ts';
+import { mountNoteView } from './note-view.ts';
+import { clearEl, displayName, el, icon, isMarkdownItem, isTextItem, textButton, wipeEl } from './types.ts';
 
 /** 見せる物。parentId と name は、まだ保存していない新しいノート */
 export type Target = { id: Id; show?: 'merge' | 'history' } | { parentId: Id | null; name: string };
@@ -18,14 +20,19 @@ export interface ItemScreenCallbacks {
   changed(): void;
 }
 export interface ItemScreen extends KinkoUi {
-  show(target: Target | null, edit?: boolean): Promise<void>;
+  /** null は「見つからない」の案内 */
+  show(target: Target | null, edit?: boolean): void;
+  /** 次の物が来るまで、何も出さない */
+  clear(): void;
   itemId(): Id | null;
   /** いま見せている題。ロック中は空 */
   title(): string;
-  /** 閲覧と編集を切り替えられる時の、いまの形 */
-  mode(): 'read' | 'edit' | null;
+  /** 閲覧と編集の、いまの形。切り替えられない物なら null、入れ替えている途中なら undefined */
+  mode(): 'read' | 'edit' | null | undefined;
+  /** 「…」に出す、ノートの操作。ノートでなければ null */
+  acts(): NoteActs | null;
 }
-type Detail = { kind: 'none' | 'missing' } | { kind: 'note'; view: NoteViewHandle } | { kind: 'media'; view: MediaViewHandle } | { kind: 'sub'; view: SubViewHandle };
+type Detail = { kind: 'none' | 'missing' } | ({ kind: 'note' } & KeptNote) | { kind: 'media'; view: MediaViewHandle } | { kind: 'sub'; view: SubViewHandle };
 
 export function createItemScreen(container: HTMLElement, service: KinkoService, host: KinkoHost, on: ItemScreenCallbacks): ItemScreen {
   clearEl(container);
@@ -48,6 +55,7 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
   root.append(content, cover);
   container.append(root);
   const modal = createModalController(host);
+  const keeper = createNoteKeeper(host);
   const getGeneration = (): number => generation;
   const idOf = (t: Target | null): Id | null => (t && 'id' in t ? t.id : null);
 
@@ -57,9 +65,10 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
     clearEl(main);
   }
   /** ロック中と、項目が見つからない時の、真ん中の案内 */
-  function message(iconName: string, title: string, text: string, label: string, run: () => void): void {
+  function message(iconName: string, title: string, text: string, label = '', run: () => void = () => undefined): void {
     const box = el('div', 'kinko-empty kinko-tab-message');
-    box.append(icon(host, iconName, 'kinko-tab-emblem'), el('div', 'kinko-empty-title', title), el('p', 'kinko-empty-text', text), textButton(label, run, 'mod-cta'));
+    box.append(icon(host, iconName, 'kinko-tab-emblem'), el('div', 'kinko-empty-title', title), el('p', 'kinko-empty-text', text));
+    if (label) box.append(textButton(label, run, 'mod-cta'));
     main.append(box);
   }
 
@@ -73,14 +82,20 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
     }
     const id = idOf(target);
     const item = id ? service.item(id) : null;
-    if (!target || (id && item?.kind !== 'file')) {
+    const show = target && 'id' in target ? target.show : undefined;
+    if (item?.kind === 'folder' && show !== 'merge') {
+      // フォルダーの分かれた版を統合した後
+      detail = { kind: 'missing' };
+      message('folder', 'フォルダーの版をまとめました', '中身は、ファイル一覧の「金庫」から開けます。');
+      return on.changed();
+    }
+    if (!target || (id && !item)) {
       detail = { kind: 'missing' };
       message('file-question', 'この項目は見つかりません', 'ごみ箱へ移したか、まだこの端末に同期が届いていません。', '読み直す', () => void service.refresh().then(() => void retry()));
       return on.changed();
     }
-    const show = 'id' in target ? target.show : undefined;
-    const back = (): void => void screen.show({ id: id! });
-    const openMerge = (): void => void screen.show({ id: id!, show: 'merge' });
+    const back = (): void => screen.show({ id: id! });
+    const openMerge = (): void => screen.show({ id: id!, show: 'merge' });
     if (item && show) {
       root.dataset.kind = 'sub';
       detail = { kind: 'sub', view: show === 'merge' ? mountMergeView(main, item, service, host, back, getGeneration) : mountHistoryView(main, item, service, host, modal, back, getGeneration) };
@@ -89,8 +104,17 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
       detail = { kind: 'media', view: mountMediaView(main, item, service, host, { back: null, openMerge, exportItem: () => on.exportItem(item.id), itemMenu: () => undefined, lock: null }, getGeneration) };
     } else {
       root.dataset.kind = 'note';
+      const kept = id && keeper.take(id);
+      if (kept) {
+        main.append(kept.box);
+        detail = { kind: 'note', ...kept };
+        if (edit) kept.view.edit();
+        return on.changed();
+      }
+      const box = el('div', 'kinko-slot');
+      main.append(box);
       const view = mountNoteView(
-        main,
+        box,
         item ?? (target as { parentId: Id | null; name: string }),
         service,
         host,
@@ -98,9 +122,11 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
           back: null,
           openItem: on.open,
           openTag: on.openTag,
-          openMerge: (merge) => void screen.show({ id: merge, show: 'merge' }),
+          openMerge: (merge) => screen.show({ id: merge, show: 'merge' }),
           itemMenu: () => undefined,
           created(made) {
+            // 別の項目へ移った後に、裏で保存が済んだ分では、いまの画面を変えない
+            if (detail.kind !== 'note' || detail.box !== box) return;
             target = { id: made };
             on.changed();
           },
@@ -109,10 +135,18 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
         },
         getGeneration,
       );
-      detail = { kind: 'note', view };
+      detail = { kind: 'note', box, view };
       if (edit) view.edit();
     }
     on.changed();
+  }
+  /** いまのノートを画面から外す。書きかけの保存は、裏で続ける */
+  function leave(): void {
+    if (detail.kind === 'sub') void detail.view.flush?.(true).catch(() => host.notice('統合の書きかけを保存できませんでした。'));
+    if (detail.kind !== 'note') return;
+    const { box, view } = detail;
+    detail = { kind: 'none' };
+    keeper.leave({ box, view });
   }
   function retry(): void {
     const id = idOf(target);
@@ -124,6 +158,7 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
     generation++;
     wipeEl(main);
     drop();
+    keeper.wipe();
   }
   function onEvent(ev: VaultEvent): void {
     if (destroyed) return;
@@ -156,17 +191,23 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
   const stopListening = service.on(onEvent);
 
   const screen: ItemScreen = {
-    async show(next, edit = false) {
+    show(next, edit = false) {
       const same = next && idOf(next) !== null && idOf(next) === idOf(target) && !('show' in next && next.show) && detail.kind !== 'sub' && detail.kind !== 'missing';
       if (same && phase === 'unlocked') {
         if (edit && detail.kind === 'note') detail.view.edit();
         return;
       }
-      if (detail.kind === 'note') await detail.view.flush(true).catch(() => undefined);
       if (destroyed) return;
-      generation++;
+      leave();
       target = next;
       render(edit);
+    },
+    clear() {
+      if (destroyed) return;
+      leave();
+      target = null;
+      drop();
+      on.changed();
     },
     itemId: () => idOf(target),
     title() {
@@ -176,9 +217,23 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
       const item = id ? service.item(id) : null;
       return item ? displayName(item) : '';
     },
-    mode: () => (detail.kind === 'note' && detail.view.commands()['toggle-mode'] ? detail.view.mode() : null),
+    mode: () => (detail.kind === 'none' ? undefined : detail.kind === 'note' && detail.view.markdown ? detail.view.mode() : null),
+    acts() {
+      if (phase !== 'unlocked') return null;
+      if (detail.kind === 'note') return { mode: detail.view.markdown ? detail.view.mode() : null, run: detail.view.commands() };
+      const id = idOf(target);
+      const item = id ? service.item(id) : null;
+      if (detail.kind !== 'sub' || !item || !isTextItem(item)) return null;
+      // 統合と履歴の画面からは、ノートへ戻ってから行う
+      const run = (command: UiCommand, edit = false) => (): void => {
+        screen.show({ id: item.id }, edit);
+        if (detail.kind === 'note' && !edit) detail.view.commands()[command]?.();
+      };
+      const markdown = isMarkdownItem(item);
+      return { mode: markdown ? 'read' : null, run: { find: run('find'), ...(markdown && { 'toggle-mode': run('toggle-mode', true), 'insert-secret': run('insert-secret') }) } };
+    },
     async flush(orStash) {
-      if (detail.kind === 'note') await detail.view.flush(orStash);
+      await Promise.all([keeper.flush(orStash), detail.kind === 'note' ? detail.view.flush(orStash) : detail.kind === 'sub' && detail.view.flush?.(orStash)]);
     },
     cover(hide) {
       if (hide === covered) return;

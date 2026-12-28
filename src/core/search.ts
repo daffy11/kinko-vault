@@ -563,7 +563,7 @@ function excerpt(doc: Doc, at: number): string {
 }
 
 /** 引用と箇条書きの記号。この中にも囲みを書ける */
-const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
+export const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
 
 /** それぞれの行が、```secret の中かどうか */
 export function secretLines(lines: string[]): boolean[] {

@@ -4,6 +4,7 @@
 import { Prec, RangeSetBuilder, StateField, type EditorState, type Extension, type Text } from '@codemirror/state';
 import { Decoration, EditorView, keymap, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { EditorOptions } from '../core/api.ts';
+import { CONTAINER } from '../core/search.ts';
 
 interface Block {
   from: number;
@@ -13,15 +14,17 @@ interface Block {
 /** 閉じてある ```secret の欄。書きかけ（閉じていない）の欄は、伏せずに見せる */
 function blocks(doc: Text): Block[] {
   const out: Block[] = [];
-  if (!/^ {0,3}(?:`{3,}|~{3,})[ \t]*secret/m.test(doc.toString())) return out;
+  if (!/(?:`{3,}|~{3,})[ \t]*secret/i.test(doc.toString())) return out;
   let fence: { from: number; mark: string; secret: boolean; body: number } | null = null;
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n);
+    // 引用と箇条書きの中にも書ける
+    const text = line.text.replace(CONTAINER, '');
     if (!fence) {
-      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/.exec(line.text);
-      if (m) fence = { from: line.from, mark: m[1]!, secret: m[2] === 'secret', body: line.to + 1 };
-    } else if (new RegExp(`^ {0,3}\\${fence.mark[0]!}{${fence.mark.length},}[ \\t]*$`).test(line.text)) {
-      if (fence.secret) out.push({ from: fence.from, to: line.to, raw: doc.sliceString(fence.body, Math.max(fence.body, line.from - 1)) });
+      const m = /^(`{3,}|~{3,})[ \t]*([^`\s]*)/.exec(text);
+      if (m) fence = { from: line.from, mark: m[1]!, secret: m[2]!.toLowerCase() === 'secret', body: line.to + 1 };
+    } else if (new RegExp(`^\\${fence.mark[0]!}{${fence.mark.length},}[ \\t]*$`).test(text)) {
+      if (fence.secret) out.push({ from: fence.from, to: line.to, raw: doc.sliceString(fence.body, Math.max(fence.body, line.from - 1)).replace(/^(?:[ \t]*>)+[ \t]?/gm, '') });
       fence = null;
     }
   }

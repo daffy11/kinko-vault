@@ -540,7 +540,7 @@ async function run(name) {
     await type(' 最後の分');
     await page.evaluate((id) => {
       const menu = new Menu();
-      plugin.fillMenu(menu, plugin.itemEntries(plugin.service.item(id)));
+      plugin.fillMenu(menu, plugin.hereEntries(plugin.service.item(id), null));
       menu.pick('ごみ箱へ移動');
     }, gone);
     await page.click('.modal button:has-text("ごみ箱へ移動")');
@@ -610,6 +610,91 @@ async function run(name) {
     assert.ok(await page.evaluate(() => names().includes('新しい題.md')), '新しいノートを失った');
     assert.equal(await page.evaluate(() => plugin.screens.size), 0);
     await page.evaluate(() => plugin.onunload());
+  });
+  await step('続けて切り替えても取りこぼさず、「…」の項目はいつも同じ数で、裏の保存と他のタブの書きかけを失わない', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      const s = plugin.service;
+      await s.create('correct horse battery staple');
+      const enc = (t) => new TextEncoder().encode(t);
+      const ids = [];
+      for (let i = 0; i < 6; i++) ids.push(await s.createFile(null, `n${i}.md`, null, enc(`本文${i} [[n1]]`)));
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await wait(20); if (!f()) throw new Error('待っても変わらない: ' + f); };
+      const pane = () => app.active.view.pane;
+      const text = () => [...app.active.view.contentEl.querySelectorAll('.kinko-read, .kinko-edit')].find((e) => e.checkVisibility())?.textContent ?? '';
+      const rows = () => { const menu = new Menu(); app.active.view.onPaneMenu(menu, 'more-options'); return menu.items.length; };
+      const out = { rows: {} };
+      const { readText, write } = s;
+
+      // 読み込みの途中: 項目の数と、その間に押した切り替え
+      s.readText = async (...a) => { await wait(150); return readText.apply(s, a); };
+      let failed; plugin.openItem(ids[0]).catch((e) => (failed = e)); await until(() => failed || app.active?.view?.pane?.itemId()); if (failed) throw failed;
+      out.rows.loading = rows();
+      const first = pane().ui.mode();
+      pane().ui.commands()['toggle-mode'](); pane().ui.commands()['toggle-mode'](); pane().ui.commands()['toggle-mode']();
+      await until(() => text().includes('本文0'));
+      out.whileLoading = pane().ui.mode() !== first;
+      for (const m of ['read', 'edit']) { if (pane().ui.mode() !== m) pane().ui.commands()['toggle-mode'](); await wait(40); out.rows[m] = rows(); }
+
+      // 書きかけのまま、遅い保存を待たずに次々と移る
+      s.write = async (...a) => { await wait(300); return write.apply(s, a); };
+      app.active.view.contentEl.querySelector('.cm-content').focus();
+      document.execCommand('insertText', false, '書き足し ');
+      const from = performance.now();
+      for (const i of [1, 2, 3, 4, 5, 2]) { void plugin.openItem(ids[i]); await wait(15); }
+      await until(() => text().includes('本文2'));
+      out.quick = performance.now() - from < 700;
+      await wait(500);
+      out.last = [pane().itemId() === ids[2], text().includes('本文2')];
+      out.saved = await readText.call(s, ids[0]);
+
+      // 保存が済む前に戻ると、書いた所から続き、分岐しない
+      const type = (t) => { app.active.view.contentEl.querySelector('.cm-content').focus(); document.execCommand('insertText', false, t); };
+      if (pane().ui.mode() === 'read') pane().ui.commands()['toggle-mode']();
+      type('甲 '); await plugin.openItem(ids[3]); await plugin.openItem(ids[2]);
+      await until(() => text().includes('甲')); type('乙 ');
+      await wait(1000); await pane().ui.flush();
+      out.back = [await readText.call(s, ids[2]), s.item(ids[2]).conflict];
+
+      // 新しいノート
+      await plugin.newNote(null); await wait(60); out.rows.fresh = rows();
+
+      // 秘密の値を見せたまま切り替えると、伏せて戻る。閲覧からも欄を足せる
+      const sec = await s.createFile(null, 's.md', null, enc('文\n\n```secret\nID: PLAINVALUE\n```\n'));
+      await plugin.openItem(sec); await until(() => text().includes('秘密の値'));
+      const box = app.active.view.contentEl;
+      if (pane().ui.mode() === 'edit') pane().ui.commands()['toggle-mode']();
+      await until(() => box.querySelector('.kinko-read .kinko-secret-eye'));
+      box.querySelector('.kinko-read .kinko-secret-eye').click();
+      out.shown = box.textContent.includes('PLAINVALUE');
+      pane().ui.commands()['toggle-mode'](); await wait(40); pane().ui.commands()['toggle-mode'](); await wait(40);
+      out.hidden = !box.textContent.includes('PLAINVALUE');
+      pane().ui.commands()['insert-secret'](); await wait(60);
+      out.added = [pane().ui.mode(), (await (async () => { await pane().ui.flush(); return readText.call(s, sec); })()).match(/```secret/g).length];
+
+      // 一覧の画面の錠でも、ほかのタブの書きかけを保存してからロックする
+      await plugin.openItem(ids[4]); await until(() => text().includes('本文4'));
+      if (pane().ui.mode() === 'read') pane().ui.commands()['toggle-mode']();
+      type('錠の前 ');
+      await plugin.openVault(); await wait(60);
+      const vault = [...plugin.screens].find((u) => u.findTag);
+      out.vault = !!vault;
+      document.querySelector('[aria-label="金庫をロック"], .kinko-lock')?.click();
+      await wait(100); if (s.phase() === 'unlocked') await until(() => s.phase() === 'locked').catch(() => { throw new Error('一覧の錠でロックしない: ' + JSON.stringify([notices.slice(-3), [...document.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent).slice(-14)])); });
+      s.write = write; s.readText = readText;
+      await s.unlock('correct horse battery staple');
+      out.lock = await s.readText(ids[4]);
+      await plugin.lock(); plugin.onunload();
+      return out;
+    });
+    assert.equal(new Set(Object.values(got.rows)).size, 1, '項目の数が変わる ' + JSON.stringify(got.rows));
+    assert.deepEqual({ ...got, rows: 0 }, { rows: 0, whileLoading: true, quick: true, last: [true, true], saved: '書き足し 本文0 [[n1]]', back: [got.back[0], false], shown: true, hidden: true, added: ['edit', 2], vault: true, lock: '錠の前 本文4 [[n1]]' });
+    assert.match(got.back[0], /甲/); assert.match(got.back[0], /乙/);
   });
   await step('ページ内を検索: 右上のメニューから開き、値を出さずに当て、閲覧と編集で続き、ロックで何も残さない', async () => {
     await page.evaluate(async () => {

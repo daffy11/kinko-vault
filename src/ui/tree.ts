@@ -99,7 +99,11 @@ export function mountTree(box: HTMLElement, service: KinkoService, host: KinkoHo
     if (open) {
       const items = service.items();
       const byParent = new Map<Id | null, ItemInfo[]>();
-      for (const i of items) byParent.set(i.parentId, [...(byParent.get(i.parentId) ?? []), i]);
+      for (const i of items) {
+        const list = byParent.get(i.parentId);
+        if (list) list.push(i);
+        else byParent.set(i.parentId, [i]);
+      }
       const fill = (into: HTMLElement, parent: Id | null, depth: number): void => {
         const children = el('div', 'tree-item-children nav-folder-children kinko-hideable');
         for (const item of sorted(byParent.get(parent) ?? [])) {
@@ -158,8 +162,9 @@ export function mountTree(box: HTMLElement, service: KinkoService, host: KinkoHo
       self.classList.remove('kinko-is-drop');
       if (!takes(e)) return;
       e.preventDefault();
-      if (dragged !== null) on.move(dragged, id);
-      else if (e.dataTransfer?.files.length) on.importFiles(id, [...e.dataTransfer.files]);
+      // つかんだまま一覧が描き直されると、dragged が残ることがある。ファイルが来ていれば、そちらを取る
+      if (e.dataTransfer?.files.length) on.importFiles(id, [...e.dataTransfer.files]);
+      else if (dragged !== null) on.move(dragged, id);
       dragged = null;
       if (id) state.expanded.add(id);
       state.open = true;

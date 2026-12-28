@@ -1055,3 +1055,140 @@ test('弱いパスワードを断り、おすすめは毎回違って断られ�
     assert.equal(weakness(p), null, p);
   }
 });
+
+test('整理: 最新の内容が途中で切れている間は、無事な前の版を消さずに知らせる', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const id = await a.svc.createFile(null, 'x.md', null, encodeText('無事な版'));
+  const good = a.svc.item(id)!.revId;
+  const before = new Set(a.storage.files.keys());
+  await a.svc.write(id, good, encodeText('新しい版'));
+  const cut = [...a.storage.files.keys()].find((p) => !before.has(p) && p.includes('/data/'))!;
+  const whole = a.storage.files.get(cut)!;
+  a.storage.files.set(cut, whole.slice(0, 40));
+  clock += 40 * DAY;
+  assert.equal(await a.svc.prune({ retentionDays: 30 }), 0);
+  assert.equal(await a.svc.readText(id, good), '無事な版');
+  assert.ok(a.svc.warnings().some((w) => w.kind === 'unreadable' && w.count === 1));
+  // 届き終われば、いつもどおり片付ける
+  a.storage.files.set(cut, whole);
+  assert.equal(await a.svc.prune({ retentionDays: 30 }), 1);
+  assert.deepEqual(a.svc.warnings(), []);
+});
+
+test('書きかけを戻している間に退避した物を、消さない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const [x, y] = [await a.svc.createFile(null, 'x.md', null, encodeText('x')), await a.svc.createFile(null, 'y.md', null, encodeText('y'))];
+  await a.svc.stash({ id: x, baseRevId: a.svc.item(x)!.revId }, encodeText('x の書きかけ'));
+  a.svc.lock();
+  const write = a.storage.write.bind(a.storage);
+  let slow: () => void = () => undefined;
+  a.storage.write = async (p, d) => {
+    await new Promise<void>((go) => (slow = go));
+    return write(p, d);
+  };
+  const opening = a.svc.unlock(PW);
+  while (a.svc.phase() !== 'unlocked') await new Promise((r) => setTimeout(r, 5));
+  await a.svc.stash({ id: y, baseRevId: a.svc.item(y)!.revId }, encodeText('y の書きかけ'));
+  a.storage.write = write;
+  slow();
+  await opening;
+  assert.equal(await a.svc.readText(x), 'x の書きかけ');
+  a.svc.lock();
+  await a.svc.unlock(PW);
+  assert.equal(await a.svc.readText(y), 'y の書きかけ');
+});
+
+test('端末の記録を残せなくても、解除と保存はでき、分岐を増やさず、知らせる', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const id = await a.svc.createFile(null, 'x.md', null, encodeText('0'));
+  a.svc.lock();
+  const save = a.local.save.bind(a.local);
+  a.local.save = () => {
+    throw new Error('QuotaExceededError');
+  };
+  await a.svc.unlock(PW);
+  let rev = a.svc.item(id)!.revId;
+  for (const t of ['1', '2', '3']) rev = await a.svc.write(id, rev, encodeText(t));
+  assert.equal(heads(a, id).length, 1);
+  await a.svc.refresh();
+  assert.ok(a.svc.warnings().some((w) => w.kind === 'not-remembered'));
+  // 退避は、残せなければ失敗と分かる。入り切らない物を抱えて、後の記録まで止めない
+  await assert.rejects(a.svc.stash({ id, baseRevId: rev }, encodeText('書きかけ')));
+  a.local.save = save;
+  await a.svc.write(id, rev, encodeText('4'));
+  assert.ok(!a.local.data!.drafts?.length);
+});
+
+test('解除の途中で書き込みに失敗しても、もう一度開ける。違うパスワードでは開かない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const id = await a.svc.createFile(null, 'x.md', null, encodeText('0'));
+  const old = structuredClone(a.local.data!);
+  await a.svc.write(id, a.svc.item(id)!.revId, encodeText('1'));
+  a.svc.lock();
+  a.local.data = old; // 複製した端末と同じ形。解除の途中で、番号の枝を分ける書き込みが走る
+  const write = a.storage.write.bind(a.storage);
+  a.storage.write = async () => {
+    throw new Error('disk full');
+  };
+  await a.svc.unlock(PW).catch(() => undefined);
+  a.storage.write = write;
+  if (a.svc.phase() !== 'unlocked') {
+    await assert.rejects(a.svc.unlock('wrong password 123'), code('wrong-password'));
+    await a.svc.unlock(PW);
+  }
+  assert.equal(await a.svc.readText(id), '1');
+});
+
+test('名前を変えられたフォルダーで、書きかけだったファイルも、届き終われば読む', async () => {
+  const [a, b] = await pair();
+  const known = new Set(a.storage.files.keys());
+  const id = await a.svc.createFile(null, 'x.md', null, encodeText('届いた'));
+  const moved = [...a.storage.files].filter(([p]) => !known.has(p)).map(([p, d]) => [p.replace(/^([0-9a-f]{32})\//, '$1 (1)/'), d] as const);
+  for (const [p] of moved) b.storage.files.set(p, new Uint8Array(0));
+  await b.svc.refresh();
+  assert.equal(b.svc.item(id), null);
+  assert.ok(b.svc.warnings().some((w) => w.kind === 'unreadable' && w.count === moved.length));
+  for (const [p, d] of moved) b.storage.files.set(p, d);
+  await b.svc.refresh();
+  assert.equal(await b.svc.readText(id), '届いた');
+  assert.deepEqual(b.svc.warnings(), []);
+});
+
+test('過去の版へ戻しても、今の名前と場所は変えない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const dir = await a.svc.createFolder(null, '今の場所');
+  const id = await a.svc.createFile(null, '昔の名前.md', null, encodeText('昔'));
+  const old = a.svc.item(id)!.revId;
+  await a.svc.write(id, old, encodeText('今'));
+  await a.svc.rename(id, '今の名前.md');
+  await a.svc.move(id, dir);
+  await a.svc.restore(id, old);
+  const now = a.svc.item(id)!;
+  assert.deepEqual([now.name, now.parentId, await a.svc.readText(id)], ['今の名前.md', dir, '昔']);
+});
+
+test('分岐: 文字として読めない物でも、どちらを残すかを選べる', async () => {
+  const [a, b] = await pair();
+  const sjis = (n: number): Uint8Array => Uint8Array.from([0x82, 0xa0, n]);
+  const id = await a.svc.createFile(null, 'x.csv', null, sjis(0x31));
+  await sync(a, b);
+  for (const [d, n] of [[a, 0x32], [b, 0x33]] as const) await d.svc.write(id, d.svc.item(id)!.revId, sjis(n));
+  await sync(a, b);
+  const p = await a.svc.proposeMerge(id);
+  assert.equal(p.text, null);
+  await a.svc.resolve(id, { keep: p.heads[1].revId }, p.heads.map((h) => h.revId));
+  assert.equal(heads(a, id).length, 1);
+});
+
+test('探す: 種類の記録が文字でなくても、文字として開けるファイルの本文を探す', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  await a.svc.createFile(null, 'app.toml', null, encodeText('port = "ひまわり"'));
+  await a.svc.createFile(null, 'b.yaml', 'application/yaml', encodeText('key: ひまわり'));
+  assert.equal((await a.svc.search('ひまわり')).length, 2);
+});

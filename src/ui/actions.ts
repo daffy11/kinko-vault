@@ -1,5 +1,5 @@
 // 項目の操作（作る・名前・移動・ごみ箱・取り込み・書き出し）。サイドバー・ノートの画面・一覧の画面で同じ物を使う。
-import type { Id, ItemInfo, KinkoHost, KinkoService, MenuEntry } from '../core/api.ts';
+import type { Id, ItemInfo, KinkoHost, KinkoService, MenuEntry, UiCommand } from '../core/api.ts';
 import { importFiles } from './files.ts';
 import type { ModalController } from './modal.ts';
 import { displayName, el, getErrorMessage, isTextItem } from './types.ts';
@@ -9,20 +9,27 @@ export interface ActionNav {
   newNote(parentId: Id | null): void;
   openMerge(id: Id): void;
   openHistory(id: Id): void;
-  /** その項目を、いま開いて見ているか */
-  showing?(id: Id): boolean;
   /** 開いている画面の書きかけを、全部保存する。保存できなければ投げる */
   save(): Promise<void>;
   /** ごみ箱へ移した後 */
   removed?(): void;
-  /** 場所によって足す操作。例: 新しいタブで開く */
-  extra?(item: ItemInfo): MenuEntry[];
+  openTab?(id: Id): void;
+  /** 普段のフォルダーに、項目を開くための小さなファイルを置く */
+  putEntry?(item: ItemInfo): void;
+}
+/** 開いているノートの操作。mode が null なら、閲覧と編集の別が無い（Markdown でない）。run に無い操作は、いま使えない */
+export interface NoteActs {
+  mode: 'read' | 'edit' | null;
+  run: Partial<Record<UiCommand, () => void>>;
 }
 export interface Actions {
   /** 取り込みのファイル選び。画面のどこかに置いておく。押した流れの中で開かないと、iPhone では開かない */
   picker: HTMLInputElement;
   addEntries(into: Id | null): MenuEntry[];
+  /** 一覧の項目の、長押し（右クリック） */
   itemEntries(item: ItemInfo): MenuEntry[];
+  /** 開いている画面の「…」。item は、まだ保存していないノートでは null、note は、ノート以外では null */
+  hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[];
   /** 金庫を変える操作を行い、失敗だけを知らせる */
   change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean>;
   chooseFiles(parentId: Id | null, accept?: string): void;
@@ -43,7 +50,7 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
   picker.addEventListener('change', () => {
     const files = [...(picker.files ?? [])];
     picker.value = '';
-    if (files.length && service.phase() === 'unlocked') void takeFiles(pickInto, files);
+    if (files.length) void takeFiles(pickInto, files);
   });
 
   async function change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean> {
@@ -68,8 +75,16 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
     picker.click();
   }
   async function takeFiles(parentId: Id | null, files: File[]): Promise<void> {
-    let made: { id: Id }[] = [];
-    if (!(await change(async () => (made = await importFiles(service, parentId, files)), '', '取り込めませんでした。'))) return;
+    if (service.phase() !== 'unlocked') return host.notice('金庫がロックされたため、取り込みませんでした。解除して、もう一度選んでください。');
+    let made: { id: Id }[];
+    let n = 0;
+    try {
+      made = await importFiles(service, parentId, files, { each: () => (n++, host.active?.()) });
+    } catch (e) {
+      const why = service.phase() === 'unlocked' ? getErrorMessage(e, '') : '金庫がロックされました。';
+      return host.notice(`${files.length} 件のうち ${n} 件を取り込んだ所で止まりました。${why}残りは、もう一度選んでください。`);
+    }
+    if (service.phase() !== 'unlocked') return;
     host.notice(`${made.length} 件を取り込みました。元のファイルは消していません。`);
     if (made.length === 1) nav.open(made[0]!.id);
   }
@@ -155,34 +170,69 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
   }
 
   const addEntries = (into: Id | null): MenuEntry[] => [
-    { title: into ? 'ここに新規ノート' : '新規ノート', icon: 'file-plus', run: () => nav.newNote(into) },
-    { title: into ? 'ここに写真を追加' : '写真を追加', icon: 'image-plus', run: () => chooseFiles(into, 'image/*') },
-    { title: into ? 'ここにファイルを取り込む' : 'ファイルを取り込む', icon: 'import', run: () => chooseFiles(into) },
-    { title: into ? 'ここに新規フォルダー' : '新規フォルダー', icon: 'folder-plus', run: () => void createFolder(into) },
+    { title: '新規ノート', icon: 'file-plus', run: () => nav.newNote(into) },
+    { title: '写真を追加', icon: 'image-plus', run: () => chooseFiles(into, 'image/*') },
+    { title: 'ファイルを取り込む', icon: 'import', run: () => chooseFiles(into) },
+    { title: '新規フォルダー', icon: 'folder-plus', run: () => void createFolder(into) },
   ];
+  // 項目の並びと数は、いつ開いても変えない。いま使えない物は薄くし、わけを見出しに書く
+  type Act = [title: string, icon: string, run: ((item: ItemInfo) => void) | undefined];
+  const act = (item: ItemInfo | null, [title, icon, run]: Act): MenuEntry => (item && run ? { title, icon, run: () => run(item) } : { title, icon, disabled: true });
+  function common(item: ItemInfo | null, file: boolean): MenuEntry[] {
+    const all = (acts: (Act | false | undefined)[]): MenuEntry[] => acts.flatMap((a) => (a ? [act(item, a)] : []));
+    return [
+      { heading: item ? '整理' : '整理（保存後に使えます）' },
+      ...all([
+        ['名前を変更', 'pencil', (i) => void rename(i)],
+        ['フォルダーへ移動…', 'folder-input', (i) => void chooseFolder(i)],
+        file && nav.putEntry && ['ファイル一覧に入口を置く…', 'door-open', nav.putEntry],
+      ]),
+      ...(file
+        ? [
+            { heading: item ? '履歴と書き出し' : '履歴と書き出し（保存後）' },
+            ...all([
+              ['以前の版を見る・戻す', 'history', (i) => nav.openHistory(i.id)],
+              ['暗号化を外して書き出す…', 'share', (i) => void exportItem(i)],
+            ]),
+          ]
+        : []),
+      'line',
+      { title: 'ごみ箱へ移動', icon: 'trash-2', tone: 'danger', ...(item ? { run: () => void remove(item) } : { disabled: true }) },
+    ];
+  }
   function itemEntries(item: ItemInfo): MenuEntry[] {
     const now = service.item(item.id);
     if (!now) return [];
-    const file = now.kind === 'file';
-    const showing = nav.showing?.(now.id) ?? false;
-    const extra = nav.extra?.(now) ?? [];
+    const { openTab } = nav;
+    if (now.kind === 'folder') return [{ heading: 'この中に追加' }, ...addEntries(now.id), ...common(now, false)];
+    const text = isTextItem(now);
     return [
-      ...(now.conflict ? ([{ title: '分岐を統合', icon: 'git-merge', tone: 'warn', run: () => nav.openMerge(now.id) }, 'line'] as MenuEntry[]) : []),
-      ...(file ? [] : ([...addEntries(now.id), 'line'] as MenuEntry[])),
-      ...(file && isTextItem(now) && !showing ? [{ title: '編集で開く', icon: 'square-pen', run: () => nav.open(now.id, true) }] : []),
-      { title: '名前を変更', icon: 'pencil', run: () => void rename(now) },
-      { title: 'フォルダーへ移動', icon: 'folder-input', run: () => void chooseFolder(now) },
-      ...(file
+      ...(now.conflict ? [{ title: '2 つに分かれた版を統合', icon: 'git-merge', tone: 'warn' as const, run: () => nav.openMerge(now.id) }] : []),
+      ...(text || openTab ? [{ heading: '開く' }] : []),
+      ...(text ? [{ title: '編集で開く', icon: 'square-pen', run: () => nav.open(now.id, true) }] : []),
+      ...(openTab ? [{ title: '新しいタブで開く', icon: 'file-plus-2', run: () => openTab(now.id) }] : []),
+      ...common(now, true),
+    ];
+  }
+  function hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[] {
+    const now = item && service.item(item.id);
+    const does = (command: UiCommand, title: string, icon: string): MenuEntry => {
+      const run = note?.run[command];
+      return run ? { title, icon, run } : { title, icon, disabled: true };
+    };
+    // 分かれた版の統合は、画面の上の帯にある
+    return [
+      ...(note
         ? [
-            { title: '版の履歴', icon: 'history', run: () => nav.openHistory(now.id) },
-            { title: '端末へ書き出す（平文）', icon: 'share', run: () => void exportItem(now) },
+            { heading: note.run.find ? '見る・書く' : '見る・書く（読み込めると使えます）' },
+            ...(note.mode ? [note.mode === 'read' ? does('toggle-mode', '編集に切り替える', 'square-pen') : does('toggle-mode', '閲覧に切り替える', 'book-open')] : []),
+            does('find', 'ページ内を検索', 'text-search'),
+            ...(note.mode ? [does('insert-secret', '秘密の値の欄を入れる', 'key-round')] : []),
           ]
         : []),
-      ...extra,
-      'line',
-      { title: 'ごみ箱へ移動', icon: 'trash-2', tone: 'danger', run: () => void remove(now) },
+      ...common(now, true),
     ];
   }
 
-  return { picker, addEntries, itemEntries, change, chooseFiles, takeFiles, move, exportItem };
+  return { picker, addEntries, itemEntries, hereEntries, change, chooseFiles, takeFiles, move, exportItem };
 }

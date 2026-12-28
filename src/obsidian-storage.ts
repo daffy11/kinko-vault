@@ -33,9 +33,18 @@ export class ObsidianStorage implements Storage {
   }
   async write(path: string, data: Uint8Array): Promise<void> {
     const full = this.abs(path);
-    await this.ensureDir(full.slice(0, full.lastIndexOf('/')));
+    const dir = full.slice(0, full.lastIndexOf('/'));
+    await this.ensureDir(dir);
     const exact = data.byteLength === data.buffer.byteLength ? data.buffer : data.slice().buffer;
-    await this.adapter.writeBinary(full, exact as ArrayBuffer);
+    try {
+      await this.adapter.writeBinary(full, exact as ArrayBuffer);
+    } catch (e) {
+      // 同期ソフトなどが、フォルダーごと消していることがある。作り直して 1 度だけやり直す
+      if (await this.adapter.exists(dir).catch(() => true)) throw e;
+      this.dirs.clear();
+      await this.ensureDir(dir);
+      await this.adapter.writeBinary(full, exact as ArrayBuffer);
+    }
   }
   private async ensureDir(dir: string): Promise<void> {
     if (this.dirs.has(dir)) return;

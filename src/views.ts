@@ -1,5 +1,5 @@
 // Obsidian のタブに出す画面。一覧（予備と管理）・1 つの項目・入口のファイル。
-import { FileView, ItemView, Platform, Scope, type Menu, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { FileView, ItemView, Platform, Scope, setIcon, setTooltip, type Menu, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import type { Id, KinkoUi, UiCommand } from './core/api.ts';
 import type KinkoPlugin from './main.ts';
 import { mountKinko } from './ui/index.ts';
@@ -104,6 +104,7 @@ export class ItemPane {
   private readonly plugin: KinkoPlugin;
   /** 題を、タブとヘッダーに出すか。入口のファイルは、ファイルの名前のままにする */
   private readonly titled: boolean;
+  /** 閲覧と編集のボタン。1 度作った物を使い続け、絵だけを変える（作り直すと、ちらつく） */
   private modeEl: HTMLElement | null = null;
   private modeShown: string | null = null;
   private last: Target | null = null;
@@ -126,11 +127,15 @@ export class ItemPane {
       changed: () => this.paint(),
     });
     this.plugin.screens.add(this.ui);
-    if (this.last) void this.show(this.last);
+    if (this.last) this.show(this.last);
   }
-  async show(target: Target | null, edit = false): Promise<void> {
+  show(target: Target | null, edit = false): void {
     this.last = target;
-    await this.ui?.show(target, edit);
+    this.ui?.show(target, edit);
+  }
+  clear(): void {
+    this.last = null;
+    this.ui?.clear();
   }
   itemId(): Id | null {
     return this.ui?.itemId() ?? null;
@@ -153,24 +158,24 @@ export class ItemPane {
       for (const el of [titleEl, tabEl]) if (el && el.textContent !== name) el.setText(name);
     }
     const mode = Platform.isPhone ? null : this.ui.mode();
-    if (mode === this.modeShown) return;
+    // 次の項目へ入れ替えている途中では、触らない
+    if (mode === undefined || mode === this.modeShown) return;
     this.modeShown = mode;
-    this.modeEl?.remove();
-    this.modeEl = mode && this.view.addAction(mode === 'read' ? 'pencil' : 'book-open', mode === 'read' ? '編集する' : '閲覧する', () => this.ui?.commands()['toggle-mode']?.());
+    if (mode) this.modeEl ??= this.view.addAction('pencil', '', () => this.ui?.commands()['toggle-mode']?.());
+    if (this.modeEl) this.modeEl.style.display = mode ? '' : 'none';
+    if (!mode || !this.modeEl) return;
+    setIcon(this.modeEl, mode === 'read' ? 'square-pen' : 'book-open');
+    setTooltip(this.modeEl, mode === 'read' ? '編集に切り替える' : '閲覧に切り替える');
   }
   menu(menu: Menu): void {
     const { service } = this.plugin;
     if (service.phase() !== 'unlocked') return this.plugin.fillMenu(menu, [{ title: '金庫のロックを解除', icon: 'lock-open', run: () => void this.plugin.unlock() }]);
-    const run = this.ui?.commands() ?? {};
-    const mode = this.ui?.mode();
     const id = this.itemId();
     const item = id ? service.item(id) : null;
+    const note = this.ui?.acts() ?? null;
     this.plugin.fillMenu(menu, [
-      ...(mode ? [{ title: mode === 'read' ? '編集する' : '閲覧する', icon: mode === 'read' ? 'pencil' : 'book-open', run: () => run['toggle-mode']?.() }] : []),
-      ...(run.find ? [{ title: 'ページ内を検索', icon: 'text-search', run: () => run.find?.() }] : []),
-      ...(run['insert-secret'] ? [{ title: '秘密の値の欄を入れる', icon: 'key-round', run: () => run['insert-secret']?.() }] : []),
-      ...(item ? this.plugin.itemEntries(item) : []),
-      'line',
+      ...(item || note ? this.plugin.hereEntries(item, note) : []),
+      { heading: '金庫全体' },
       { title: '金庫をロック', icon: 'lock', run: () => void this.plugin.lock() },
     ]);
   }
@@ -213,7 +218,7 @@ export class KinkoItemView extends ItemView {
     if (typeof id !== 'string') return;
     const before = this.pane.itemId();
     if (before && before !== id) (result as ViewStateResult & { history?: boolean }).history = true;
-    await this.pane.show({ id });
+    this.pane.show({ id });
   }
   override onPaneMenu(menu: Menu, source: string): void {
     this.pane.menu(menu);
@@ -258,12 +263,13 @@ export class EntryView extends FileView {
     const id = readEntry(await this.app.vault.read(file));
     if (this.file !== file) return;
     if (!id) this.plugin.notice('この入口のファイルは壊れています。金庫の中のノートは、そのまま残っています。');
-    await this.pane.show(id ? { id } : null);
+    this.pane.show(id ? { id } : null);
     // 起動の時に開き直された分では、解除の窓を出さない
     if (id && this.app.workspace.layoutReady && this.plugin.service.phase() === 'locked') void this.plugin.unlock();
   }
   override async onUnloadFile(file: TFile): Promise<void> {
-    await this.pane.show(null);
+    // 次の入口のファイルへ移る時もここを通る。書きかけの保存は裏で続くので、待たない
+    this.pane.clear();
     await super.onUnloadFile(file);
   }
   override onPaneMenu(menu: Menu, source: string): void {

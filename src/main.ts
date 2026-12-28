@@ -4,19 +4,20 @@ import { SecretClipboard } from './clipboard.ts';
 import type { Id, ItemInfo, KinkoHost, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
 import { browserKdf } from './core/kdf-browser.ts';
 import { createKinkoService, type KinkoCore } from './core/service.ts';
-import { obsidianEditor } from './obsidian-editor.ts';
+import { obsidianEditor, releaseRendering } from './obsidian-editor.ts';
 import { explorerTree, type Explorer } from './obsidian-explorer.ts';
 import { extendSearch, type GlobalSearch } from './obsidian-search.ts';
 import { guardSnapshots, type SnapshotGuard } from './obsidian-snapshots.ts';
 import { ObsidianLocalState, ObsidianStorage } from './obsidian-storage.ts';
 import { extendSwitcher, type Extension } from './obsidian-switcher.ts';
 import { DEFAULTS, KinkoSettingTab, readSettings, type KinkoSettings } from './settings.ts';
-import { createActions, type Actions } from './ui/actions.ts';
+import { createActions, type Actions, type NoteActs } from './ui/actions.ts';
 import { mountAuthView } from './ui/auth-view.ts';
 import { safeName } from './ui/files.ts';
 import { createModalController } from './ui/modal.ts';
 import { mountSearchSection } from './ui/search-section.ts';
 import { mountTree, type TreeState } from './ui/tree.ts';
+import type { Target } from './ui/item-view.ts';
 import { displayName, lockNote, wipeEl } from './ui/types.ts';
 import { ENTRY_EXT, ENTRY_VIEW, entryText, EntryView, ITEM_VIEW, KinkoItemView, KinkoView, VAULT_VIEW, type ItemPane } from './views.ts';
 
@@ -44,6 +45,8 @@ export default class KinkoPlugin extends Plugin {
   /** サイドバーの木の開き方。項目の番号だけで、名前は持たない */
   private readonly treeState: TreeState = { open: true, expanded: new Set() };
   private unlocking: Promise<boolean> | null = null;
+  /** タブごとの、項目を開く操作の番号 */
+  private readonly turns = new WeakMap<WorkspaceLeaf, number>();
 
   override async onload(): Promise<void> {
     this.settings = readSettings(await this.loadData());
@@ -86,8 +89,25 @@ export default class KinkoPlugin extends Plugin {
     const active = (): void => {
       this.lastActivity = Date.now();
     };
-    for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove'] as const) this.registerDomEvent(document, type, active, { passive: true, capture: true });
-    this.registerDomEvent(document, 'visibilitychange', () => (document.hidden ? this.onHide() : this.onShow()));
+    // タブを別の窓に出している時は、その窓での操作も数え、全部の窓が見えなくなった時だけ「離れた」とみなす
+    const docs = new Set<Document>();
+    const watch = (doc: Document): void => {
+      if (docs.has(doc)) return;
+      docs.add(doc);
+      for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove'] as const) this.registerDomEvent(doc, type, active, { passive: true, capture: true });
+      this.registerDomEvent(doc, 'visibilitychange', seen);
+    };
+    const seen = (): void => {
+      const hidden = [...docs].every((d) => d.hidden);
+      if (hidden === (this.hiddenAt !== null)) return;
+      if (hidden) this.onHide();
+      else this.onShow();
+    };
+    watch(document);
+    // スマホのサイドバーは別の画面だが、アプリの表と裏は本体の画面で分かる
+    if (!Platform.isMobile) this.app.workspace.onLayoutReady(() => this.app.workspace.iterateAllLeaves((l) => watch(l.view.containerEl.ownerDocument)));
+    if (!Platform.isMobile) this.registerEvent(this.app.workspace.on('window-open', (win) => watch(win.doc)));
+    this.registerEvent(this.app.workspace.on('window-close', (win) => (docs.delete(win.doc), seen())));
     this.registerInterval(window.setInterval(() => this.checkTimers(), 5000));
 
     // ファイル一覧の長押し（右クリック）と、ノートの「︙」から開く。選んだファイルには触れない
@@ -122,6 +142,7 @@ export default class KinkoPlugin extends Plugin {
   override onunload(): void {
     this.detachAll();
     this.snapshots?.restore();
+    releaseRendering();
     this.actions.picker.remove();
     for (const t of [this.refreshTimer, this.pruneTimer]) if (t !== null) window.clearTimeout(t);
     this.stopListening();
@@ -149,7 +170,8 @@ export default class KinkoPlugin extends Plugin {
     });
     this.makeActions();
     this.stopListening = this.service.on((ev) => {
-      if (ev.type === 'progress') this.lastActivity = Date.now(); // 長い処理の途中でロックしない
+      // 利用者が始めた長い処理の途中では、ロックしない。同期で届いた物を読むだけの時は、数えない
+      if (ev.type === 'progress' && ev.byUser) this.lastActivity = Date.now();
       if (ev.type === 'drafts' && !this.views().length) this.tellDrafts(ev);
       if (ev.type !== 'progress') this.explorer?.refresh();
       if (ev.type !== 'phase') return;
@@ -166,6 +188,17 @@ export default class KinkoPlugin extends Plugin {
 
   async changeFolder(folder: string): Promise<boolean> {
     if (folder === this.settings.folder) return false;
+    // 金庫のフォルダーは一覧から隠す。普段のファイルが入った所を選ぶと、それも見えなくなる
+    const { adapter } = this.app.vault;
+    if (await adapter.exists(folder)) {
+      const { files, folders } = await adapter.list(folder);
+      // OS が勝手に作る物は、数えない
+      const others = files.filter((f) => !/(?:^|\/)(?:\.[^/]*|desktop\.ini|Thumbs\.db|Icon\s?)$/i.test(f));
+      if (others.length || folders.some((f) => !/^(?:keys|[0-9a-f]{32})(?: .*)?$/.test(f.slice(f.lastIndexOf('/') + 1)))) {
+        this.notice(`「${folder}」には、金庫の物でないファイルかフォルダーがあります。空のフォルダーか、金庫のフォルダーを選んでください。`);
+        return false;
+      }
+    }
     if (!(await this.lock())) return false;
     this.settings.folder = folder;
     await this.saveData(this.settings);
@@ -235,29 +268,37 @@ export default class KinkoPlugin extends Plugin {
   async openItem(id: Id, how: { newTab?: boolean; edit?: boolean; show?: 'merge' | 'history' } = {}): Promise<void> {
     const { workspace } = this.app;
     if (!(await this.unlock())) return;
-    const target = { id, ...(how.show && { show: how.show }) };
     const open = this.itemLeaves().find(([, p]) => p.itemId() === id);
-    let leaf = open?.[0];
-    if (!leaf) {
-      leaf = workspace.getLeaf(how.newTab ? 'tab' : false);
-      await leaf.setViewState({ type: ITEM_VIEW, active: true, state: { id } });
-    }
-    await this.show(leaf, target, !!how.edit, !!open || !!how.edit || !!how.show);
+    await this.show(open?.[0] ?? workspace.getLeaf(how.newTab ? 'tab' : false), { id, ...(how.show && { show: how.show }) }, !!how.edit, !!open);
   }
   async newNote(parentId: Id | null, name = ''): Promise<void> {
     if (!(await this.unlock())) return;
-    const leaf = this.app.workspace.getLeaf(false);
-    await leaf.setViewState({ type: ITEM_VIEW, active: true, state: {} });
-    await this.show(leaf, { parentId, name }, true, true);
+    await this.show(this.app.workspace.getLeaf(false), { parentId, name }, true, false);
   }
-  private async show(leaf: WorkspaceLeaf, target: Parameters<ItemPane['show']>[0], edit: boolean, again: boolean): Promise<void> {
+  /** open は、そのタブで、もう同じ項目を見せているか */
+  private async show(leaf: WorkspaceLeaf, target: Target, edit: boolean, open: boolean): Promise<void> {
     const { workspace } = this.app;
+    const id = 'id' in target ? target.id : null;
+    // 続けて押した時は、最後の 1 つだけを通す
+    const turn = (this.turns.get(leaf) ?? 0) + 1;
+    this.turns.set(leaf, turn);
+    const late = (): boolean => this.turns.get(leaf) !== turn;
+    // 本体は、前の切り替えが済むまでの指定を、黙って捨てる。通るまで出し直す
+    for (let n = 0; !open && n < 100; n++) {
+      await leaf.setViewState({ type: ITEM_VIEW, active: true, state: id ? { id } : {} });
+      if (late()) return;
+      if (leaf.view instanceof KinkoItemView && (!id || leaf.view.pane.itemId() === id)) break;
+      await new Promise((done) => window.setTimeout(done, 30));
+      if (late()) return;
+    }
     await workspace.revealLeaf(leaf);
+    if (late()) return;
     workspace.setActiveLeaf(leaf, { focus: true });
     if (Platform.isMobile) workspace.leftSplit.collapse();
     const { view } = leaf;
-    if (again && (view instanceof KinkoItemView || view instanceof EntryView)) await view.pane.show(target, edit);
-    this.explorer?.select(view instanceof KinkoItemView || view instanceof EntryView ? view.pane.itemId() : null);
+    const pane = view instanceof KinkoItemView || view instanceof EntryView ? view.pane : null;
+    pane?.show(target, edit);
+    this.explorer?.select(pane?.itemId() ?? null);
   }
 
   // ---- 解除 ----
@@ -306,7 +347,6 @@ export default class KinkoPlugin extends Plugin {
         newNote: (into) => void this.newNote(into),
         openMerge: (id) => void this.openItem(id, { show: 'merge' }),
         openHistory: (id) => void this.openItem(id, { show: 'history' }),
-        showing: (id) => this.activePane()?.itemId() === id,
         save: () => this.saveAll(false),
         removed: () => {
           for (const [leaf, pane] of this.itemLeaves()) {
@@ -314,21 +354,16 @@ export default class KinkoPlugin extends Plugin {
             if (id && !this.service.item(id)) void leaf.setViewState({ type: 'empty' });
           }
         },
-        extra: (item) =>
-          item.kind === 'folder'
-            ? []
-            : [
-                ...(Platform.isPhone ? [] : [{ title: '新しいタブで開く', icon: 'file-plus-2', run: () => void this.openItem(item.id, { newTab: true }) }]),
-                { title: 'ファイル一覧に入口を置く…', icon: 'door-open', run: () => void this.createEntry(item) },
-              ],
+        ...(!Platform.isPhone && { openTab: (id) => void this.openItem(id, { newTab: true }) }),
+        putEntry: (item) => void this.createEntry(item),
       },
       () => this.generation,
     );
     // 押した流れの中で開くには、画面のどこかに置いてある必要がある
     document.body.append(this.actions.picker);
   }
-  itemEntries(item: ItemInfo): MenuEntry[] {
-    return this.actions.itemEntries(item);
+  hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[] {
+    return this.actions.hereEntries(item, note);
   }
   exportItem(id: Id): void {
     const item = this.service.item(id);
@@ -467,6 +502,8 @@ export default class KinkoPlugin extends Plugin {
     if (this.service.phase() !== 'unlocked') return true;
     try {
       await this.saveAll(auto);
+      // 保存を待つ間に、先に済んだ方へ書き足された分
+      await this.saveAll(auto);
     } catch {
       this.notice(auto ? '書きかけを保存できず、この端末にも残せないため、ロックしていません。空き容量を確かめてください。' : '書きかけを保存できないため、ロックしていません。空き容量などを確かめてください。');
       return false;
@@ -482,13 +519,17 @@ export default class KinkoPlugin extends Plugin {
 
   /** Obsidian の編集部品が使えない理由。使えるなら null */
   editorProblem(): string | null {
-    this.editor ??= obsidianEditor(this.app, (ev, entries) => this.menu(ev, entries));
+    this.editor ??= obsidianEditor(this, (ev, entries) => this.menu(ev, entries));
     return typeof this.editor === 'string' ? this.editor : null;
   }
 
   fillMenu(menu: Menu, entries: MenuEntry[]): void {
-    for (const e of entries) {
+    for (const [n, e] of entries.entries()) {
       if (e === 'line') menu.addSeparator();
+      else if ('heading' in e) {
+        if (n) menu.addSeparator();
+        menu.addItem((i) => i.setTitle(e.heading).setIsLabel(true));
+      }
       else
         menu.addItem((i) => {
           i.setTitle(e.title).setIcon(e.icon).setDisabled(!!e.disabled);
@@ -561,6 +602,7 @@ export default class KinkoPlugin extends Plugin {
     return {
       mobile: Platform.isMobile,
       notice: (m) => this.notice(m),
+      active: () => (this.lastActivity = Date.now()),
       settings: () => ({ ...this.settings, openIn: (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('defaultViewMode') === 'preview' ? 'read' : 'edit' }),
       copySecret: (text) => this.clipboard.copy(text, this.settings.clipboardSeconds),
       menu: (at, entries) => this.menu(at, entries),

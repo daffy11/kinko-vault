@@ -232,7 +232,7 @@ const desk = async ({ p, h, press, text, menu, status, open, body, names, goto }
   await p.fill('.modal .kinko-input', '極秘フォルダー');
   await text('作る');
   await p.waitForFunction(() => window.__kinkoHarness.getService().items().some((i) => i.name === '極秘フォルダー'));
-  await menu('このノートの操作', 'フォルダーへ移動');
+  await menu('このノートの操作', 'フォルダーへ移動…');
   await p.click('.suggestion-item:has-text("極秘フォルダー")');
   await p.waitForFunction(() => ((s) => s.item(s.items().find((i) => i.name === '移行チェックリスト.md').parentId)?.name === '極秘フォルダー')(window.__kinkoHarness.getService()));
   await menu('このノートの操作', '名前を変更');
@@ -240,7 +240,7 @@ const desk = async ({ p, h, press, text, menu, status, open, body, names, goto }
   await p.fill('.modal .kinko-input', '改名したメモ');
   await text('変更する');
   await p.waitForFunction(() => document.querySelector('.kinko-bar-title').textContent === '改名したメモ');
-  await menu('このノートの操作', '端末へ書き出す');
+  await menu('このノートの操作', '暗号化を外して書き出す');
   await text('平文のまま書き出す');
   await p.waitForFunction(() => window.__kinkoHarness.getLastExport()?.name === '改名したメモ.md');
   await menu('このノートの操作', 'ごみ箱へ移動');
@@ -391,7 +391,7 @@ const shoot = (theme, width) => async ({ p, h, press, text, menu, open, goto }, 
   await p.waitForSelector('.kinko-merge-pre');
   await take('統合');
   await open('移行チェックリスト.md');
-  await menu('このノートの操作', '版の履歴');
+  await menu('このノートの操作', '以前の版を見る');
   await p.click('.kinko-history-row >> nth=1');
   await p.waitForSelector('.kinko-history-content .kinko-merge-pre');
   await take('履歴');

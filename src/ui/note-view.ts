@@ -4,7 +4,7 @@ import type { FindTarget } from '../core/page-find.ts';
 import { freeName, importFiles, safeName } from './files.ts';
 import { createFindBar } from './find-bar.ts';
 import { readFind } from './find-read.ts';
-import { buildSecretCard, mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
+import { buildSecretCard, hideSecrets, mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
 import { createOwnEditor } from './own-editor.ts';
 import {
   clearEl,
@@ -18,10 +18,10 @@ import {
   iconButton,
   isAllowedExternalUrl,
   isMarkdownItem,
-  resolveVaultItemByName,
   safeDecodeURIComponent,
   setIconButton,
   textButton,
+  vaultNames,
 } from './types.ts';
 
 /** まだ 1 度も保存していないノート。名前か本文を書くまで、金庫には作らない */
@@ -35,7 +35,8 @@ export interface NoteViewCallbacks {
   openItem(id: Id): void;
   openTag(tag: string): void;
   openMerge(id: Id): void;
-  itemMenu(item: ItemInfo, at: HTMLElement): void;
+  /** 右上の「…」。まだ保存していないノートでは null */
+  itemMenu(item: ItemInfo | null, at: HTMLElement): void;
   /** 新しいノートを、初めて保存した */
   created(id: Id): void;
   /** 題か、閲覧・編集が変わった */
@@ -48,6 +49,8 @@ export interface NoteViewHandle {
   /** いま見せている題。まだ付けていなければ空 */
   title(): string;
   mode(): 'read' | 'edit';
+  /** 閲覧と編集を切り替えられるか（Markdown か） */
+  markdown: boolean;
   edit(): void;
   /** まだ保存していない題か本文があるか */
   dirty(): boolean;
@@ -55,12 +58,14 @@ export interface NoteViewHandle {
   onItemsUpdated(): void;
   /** 画面が低くなった時に、書いている行を見える所へ送る */
   reveal(): void;
+  /** いま使える操作。読み込んでいる間に押した分は、読み込めた時に行う */
   commands(): Partial<Record<UiCommand, () => void>>;
   destroy(): void;
 }
 
 type Status = 'loading' | 'new' | 'saved' | 'dirty' | 'saving' | 'error' | 'waiting';
 const AUTOSAVE_MS = 10_000;
+const AUTOSAVE_MAX_MS = 30_000;
 /** 自動ロックの時に、保存を待つ長さ。過ぎたら、端末に退避してロックする */
 const LOCK_WAIT_MS = 6_000;
 const STATUS: Record<Status, string> = {
@@ -93,13 +98,22 @@ export function mountNoteView(
   let saved = '';
   let text = '';
   let loaded = !item;
+  /** 同期待ちか、読み込めなかった */
+  let failed = false;
+  /** 読み込んでいる間に押された操作 */
+  let queue: (() => void)[] = [];
+  const whenLoaded = (run: () => void): void => void (loaded ? run() : queue.push(run));
   const tab = !on.back;
   let mode: 'read' | 'edit' = item && md && (!tab || host.settings().openIn === 'read') ? 'read' : 'edit';
   let editor: NoteEditor | null = null;
   let ownBar = false; // スマホで、自前の編集バーが出ている
   let preview: PreviewHandle | null = null;
+  /** 閲覧の画面に描いてある本文。同じなら描き直さない */
+  let drawn: string | null = null;
   let busy: Promise<void> | null = null;
   let timer: number | null = null;
+  /** 保存していない文を書き始めた時刻 */
+  let since: number | null = null;
   /** 編集中に届いた、新しい版 */
   let arrived: Id | null = null;
   let reloads = 0;
@@ -121,9 +135,9 @@ export function mountNoteView(
   const head = el('div', 'kinko-note-head');
   const where = el('span', 'kinko-note-where');
   const bar = on.back ? detailBar(host, item ? displayName(item) : '', on.back) : null;
-  const secretBtn = iconButton(host, 'key-round', '秘密の値の欄を入れる', () => editor?.insertSecret());
-  const modeBtn = iconButton(host, 'pencil', '編集', () => setMode(mode === 'read' ? 'edit' : 'read'));
-  const menuBtn = iconButton(host, 'more-horizontal', 'このノートの操作', () => item && on.itemMenu(item, menuBtn));
+  const secretBtn = iconButton(host, 'key-round', '秘密の値の欄を入れる', () => insertSecret());
+  const modeBtn = iconButton(host, 'pencil', '編集', () => toggle());
+  const menuBtn = iconButton(host, 'more-horizontal', 'このノートの操作', () => on.itemMenu(item, menuBtn));
   if (bar) {
     if (name) bar.title.replaceWith(name.el);
     else {
@@ -234,10 +248,9 @@ export function mountNoteView(
     readHost.hidden = !loaded || !reading;
     editHost.hidden = !loaded || reading;
     // 自前の編集バーには、同じボタンがある
-    secretBtn.hidden = !loaded || reading || ownBar;
-    modeBtn.hidden = !loaded;
+    secretBtn.hidden = ownBar;
+    secretBtn.disabled = modeBtn.disabled = failed;
     setIconButton(host, modeBtn, reading ? 'pencil' : 'book-open', reading ? '編集' : '閲覧');
-    menuBtn.hidden = !item;
     conflict.hidden = !item?.conflict;
     if (item && bar && !name) bar.title.textContent = displayName(item);
     if (item && tab && !titling() && !name!.typed()) retitle(displayName(item));
@@ -250,34 +263,89 @@ export function mountNoteView(
   const current = (): string => (editor ? editor.getText() : text);
   const changed = (): boolean => (item ? current() !== saved : !!current().trim() || !!name?.get().trim());
 
+  // 続けて切り替えても、読んでいた所がずれていかないように、両方の位置を覚える
+  const tops = { read: 0, edit: 0 };
+  /** 最後に、こちらで送った位置。いまもそこなら、利用者は動かしていない */
+  let landed = -1;
+  /** tops の 2 つが、同じ所を指しているか */
+  let paired = false;
+  let ratio = 0;
+  let placing: number | null = null;
+  const scroller = (): HTMLElement => (mode === 'read' ? readHost : (editHost.querySelector<HTMLElement>('.cm-scroller') ?? editHost));
+  function unplace(): void {
+    if (placing !== null) window.cancelAnimationFrame(placing);
+    placing = null;
+  }
+  /** いまの位置を覚える。前の切り替えの位置合わせが済んでいなければ、途中の値なので使わない */
+  function remember(): void {
+    if (placing !== null) return unplace();
+    const from = scroller();
+    const top = from.scrollTop;
+    if (paired && Math.abs(top - landed) < 2) return;
+    tops[mode] = top;
+    ratio = top / Math.max(1, from.scrollHeight - from.clientHeight);
+    paired = false;
+  }
+  function place(): void {
+    unplace();
+    placing = window.requestAnimationFrame(() => {
+      placing = null;
+      if (isStale()) return;
+      const to = scroller();
+      to.scrollTop = paired ? tops[mode] : ratio * (to.scrollHeight - to.clientHeight);
+      tops[mode] = landed = to.scrollTop;
+      paired = true;
+    });
+  }
+
+  /** スマホでは、普段のノートと同じく、切り替えただけではキーボードを出さない */
+  const toggle = (): void => setMode(mode === 'read' ? 'edit' : 'read', !host.mobile);
+  /** 読んでいる時は、編集に移って末尾へ入れる */
+  function insertSecret(): void {
+    whenLoaded(() => {
+      const reading = mode === 'read';
+      if (reading) setMode('edit', true);
+      unplace();
+      editor?.insertSecret(reading);
+    });
+  }
+
+  let focusLater = false;
   function setMode(next: 'read' | 'edit', focus = true): void {
-    if (!loaded || (next === 'read' && !md)) return;
-    const from = mode === 'read' ? readHost : (editHost.querySelector<HTMLElement>('.cm-scroller') ?? editHost);
-    const ratio = from.scrollTop / Math.max(1, from.scrollHeight - from.clientHeight);
+    if (next === 'read' && !md) return;
+    if (!loaded) {
+      // 読み込めたら、最後に選んだ形で出す
+      mode = next;
+      focusLater = focus;
+      return paint();
+    }
     const moved = mode !== next;
+    if (moved) {
+      remember();
+      // 見せていた秘密の値は、離れる時に伏せる
+      hideSecrets(mode === 'read' ? readBody : editHost);
+    }
     mode = next;
     paint();
     if (next === 'read') {
       editor?.rest();
-      preview ??= mountMarkdownPreview(readBody, service, host, { openItem: on.openItem, openTag: on.openTag, toggleTask }, getGeneration);
-      preview.update(current());
-      if (tab) readHost.prepend(head);
+      preview ??= mountMarkdownPreview(readBody, service, host, { openItem: on.openItem, openTag: on.openTag, near, toggleTask }, getGeneration);
+      const now = current();
+      if (drawn !== now) preview.update((drawn = now));
+      if (tab && readHost.firstChild !== head) readHost.prepend(head);
       if (changed()) void save().catch(() => undefined);
     } else {
       editor ??= buildEditor();
-      if (tab) editor.slot.append(head);
+      if (tab && head.parentElement !== editor.slot) editor.slot.append(head);
       if (focus) editor.focus();
     }
     finder.refresh();
     // 読んでいた所の近くから続ける
-    if (moved)
-      window.requestAnimationFrame(() => {
-        const to = next === 'read' ? readHost : editHost.querySelector<HTMLElement>('.cm-scroller');
-        if (!isStale() && to) to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
-      });
+    if (moved) place();
   }
 
-  const find = (target: string): ItemInfo | null => resolveVaultItemByName(service.items(), safeDecodeURIComponent(target));
+  const near = (): Id | null => (item ? (service.item(item.id)?.parentId ?? null) : fresh!.parentId);
+  const find = (target: string): ItemInfo | null => vaultNames(service.items(), near())(safeDecodeURIComponent(target));
   function buildEditor(): NoteEditor {
     const options: EditorOptions = {
       text,
@@ -297,6 +365,7 @@ export function mountNoteView(
         if (isStale()) return;
         if (!changed()) {
           stopTimer();
+          since = null;
           setStatus(item ? 'saved' : 'new');
           return;
         }
@@ -304,10 +373,13 @@ export function mountNoteView(
         schedule();
       },
       onSave: () => void save().catch(() => undefined),
-      onToggleMode: () => setMode('read'),
+      onToggleMode: toggle,
       onFind: (step) => (step ? finder.step(step) : finder.open()),
       onReplace: () => finder.close(),
-      onText: () => finder.refresh(),
+      onText() {
+        paired = false;
+        finder.refresh();
+      },
       openLink(target) {
         if (isAllowedExternalUrl(target)) return host.openExternal(target);
         const to = find(target);
@@ -322,7 +394,7 @@ export function mountNoteView(
       linkNames: () => service.items().flatMap((i) => (i.kind === 'file' && i.id !== item?.id ? [displayName(i)] : [])),
       async importFiles(files) {
         try {
-          return (await importFiles(service, item ? (service.item(item.id)?.parentId ?? null) : fresh!.parentId, files)).map((f) => f.name);
+          return (await importFiles(service, near(), files, { unique: true, each: () => host.active?.() })).map((f) => f.name);
         } catch (e) {
           host.notice(getErrorMessage(e, '取り込めませんでした。'));
           return [];
@@ -356,10 +428,15 @@ export function mountNoteView(
   }
   function schedule(): void {
     stopTimer();
-    timer = window.setTimeout(() => {
-      timer = null;
-      if (!isStale()) void save().catch(() => undefined);
-    }, AUTOSAVE_MS);
+    // 手を止めずに書き続けていても、決まった長さごとには保存する
+    since ??= Date.now();
+    timer = window.setTimeout(
+      () => {
+        timer = null;
+        if (!isStale()) void save().catch(() => undefined);
+      },
+      Math.max(0, Math.min(AUTOSAVE_MS, since + AUTOSAVE_MAX_MS - Date.now())),
+    );
   }
   const encode = (t: string): Uint8Array => new TextEncoder().encode(crlf ? t.replace(/\n/g, '\r\n') : t);
   const freshName = (): string => freeName(service, fresh!.parentId, `${safeName(name?.get() ?? '') || '無題'}.md`);
@@ -377,6 +454,7 @@ export function mountNoteView(
     stopTimer();
     if (isStale() || !loaded || !changed()) return;
     const now = current();
+    since = null;
     setStatus('saving');
     try {
       if (item) base = await service.write(item.id, base, encode(now));
@@ -453,6 +531,8 @@ export function mountNoteView(
     await saveAll();
   }
   let closing: Promise<void> | null = null;
+  /** 退避してある文。書き足されるまで、同じ物を 2 度は退避しない */
+  let stashed: string | null = null;
   /** 保存できなければ、書きかけを暗号化してこの端末に残す */
   async function settleOrStash(): Promise<void> {
     if (isStale() || (!unnamed() && (!loaded || (!busy && !changed())))) return;
@@ -461,7 +541,10 @@ export function mountNoteView(
       await Promise.race([settle(true), new Promise<never>((_, ng) => (late = window.setTimeout(() => ng(new Error('時間切れ')), LOCK_WAIT_MS)))]);
     } catch {
       if (isStale() || !loaded || !changed()) return;
-      await service.stash(item ? { id: item.id, baseRevId: base } : { name: freshName(), parentId: fresh!.parentId }, encode(current()));
+      const now = current();
+      if (now === stashed) return;
+      await service.stash(item ? { id: item.id, baseRevId: base } : { name: freshName(), parentId: fresh!.parentId }, encode(now));
+      stashed = now;
       host.notice('保存できなかったため、書きかけを暗号化して、この端末に残しました。次に開いた時に保存します。');
     } finally {
       if (late !== null) window.clearTimeout(late);
@@ -475,6 +558,7 @@ export function mountNoteView(
     const seq = ++reloads;
     const before = loaded ? current() : null;
     message.hidden = true;
+    failed = false;
     if (!loaded) setStatus('loading');
     try {
       const want = rev ?? service.item(item.id)?.revId ?? item.revId;
@@ -487,7 +571,8 @@ export function mountNoteView(
         return;
       }
       crlf = raw.includes('\r\n');
-      text = saved = raw.replace(/\r\n/g, '\n');
+      // 単独の CR も、編集欄では改行になる。そろえておかないと、開いただけで書きかけになる
+      text = saved = raw.replace(/\r\n?/g, '\n');
       base = want;
       arrived = null;
       remote.hidden = true;
@@ -498,11 +583,16 @@ export function mountNoteView(
       paint();
       setStatus('saved');
       if (mode === 'read') setMode('read');
-      else if (first) setMode('edit', false);
+      else if (first) setMode('edit', focusLater);
+      const runs = queue;
+      queue = [];
+      for (const run of runs) run();
     } catch (e) {
       if (isStale() || seq !== reloads) return;
       const waiting = getErrorCode(e) === 'not-arrived';
       loaded = false;
+      failed = true;
+      queue = [];
       paint();
       setStatus(waiting ? 'waiting' : 'error', waiting ? '' : '読めません');
       status.disabled = true;
@@ -528,6 +618,7 @@ export function mountNoteView(
     itemId: () => item?.id ?? null,
     title: () => (item ? displayName(item) : (name?.get().trim() ?? '')),
     mode: () => mode,
+    markdown: md,
     edit: () => setMode('edit'),
     dirty: () => unnamed() || (loaded && (!!busy || changed())),
     flush: (orStash = false) => (orStash ? (closing ??= settleOrStash().finally(() => (closing = null))) : settle(false)),
@@ -537,6 +628,8 @@ export function mountNoteView(
       const latest = service.item(item.id);
       if (!latest) return;
       item = latest;
+      // リンク先の名前と埋め込みが変わったかもしれない。次に閲覧へ移る時に描き直す
+      drawn = null;
       paint();
       // 開いている版がまだ先端なら、代表が別の枝へ移っても（分岐）、自分の文を差し替えない
       if (!loaded || busy || latest.revId === base || service.revisions(item.id).some((r) => r.revId === base && r.head)) return;
@@ -548,20 +641,22 @@ export function mountNoteView(
       } else void load(latest.revId);
     },
     commands: () => ({
-      ...(loaded && { find: () => finder.open() }),
-      ...(md && loaded && { 'toggle-mode': () => setMode(mode === 'read' ? 'edit' : 'read') }),
-      ...(md && mode === 'edit' && editor && { 'insert-secret': () => editor?.insertSecret() }),
+      ...(!failed && { find: () => whenLoaded(() => finder.open()) }),
+      ...(md && !failed && { 'toggle-mode': toggle, 'insert-secret': insertSecret }),
       ...(mode === 'edit' && loaded && { save: () => void save().catch(() => undefined) }),
     }),
     destroy() {
       destroyed = true;
       stopTimer();
+      unplace();
+      queue = [];
       finder.destroy();
       editor?.destroy();
       preview?.destroy();
       editor = preview = null;
       // 外した部品への参照がどこかに残っても、そこから本文や名前へたどれないようにする
       text = saved = '';
+      drawn = stashed = null;
       item = null;
       if (fresh) fresh.name = '';
       name?.set('');

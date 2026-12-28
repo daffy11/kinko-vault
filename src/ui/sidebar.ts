@@ -452,8 +452,17 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
     render();
   }
   /** keep: 同期などで中身が変わった時の探し直し。前の結果を出したまま差し替える */
+  /** 出ている結果が、いま打ってある語の物か */
+  let fresh = false;
+  /** 結果が出る前に Enter を押した */
+  let enter = false;
+  function openFirst(): void {
+    enter = false;
+    list.querySelector<HTMLElement>('.kinko-hit-main')?.click();
+  }
   function run(keep = false): void {
     stop();
+    if (!keep) enter = false;
     query = input.value;
     if (!keep) {
       list.scrollTop = 0;
@@ -468,6 +477,7 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
     trash = false;
     if (hits === null) render();
     else clearBtn.hidden = false;
+    fresh = false;
     timer = window.setTimeout(async () => {
       timer = null;
       if (isStale()) return;
@@ -477,6 +487,8 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
         hits = found;
         left = rest;
         render();
+        fresh = true;
+        if (enter) openFirst();
       };
       try {
         show(await service.search(text, ac.signal, show), null);
@@ -526,8 +538,10 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
       input.blur();
     } else if (e.key === 'Enter') {
       if (host.mobile) return input.blur(); // キーボードを閉じて、結果を広く見せる
-      const first = list.querySelector<HTMLElement>('.kinko-hit-main');
-      if (query.trim() && first) first.click();
+      if (!input.value.trim()) return;
+      // 打った直後は、前の語の結果がまだ出ている。新しい結果を待って開く
+      if (fresh) openFirst();
+      else enter = true;
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       list.querySelector<HTMLElement>('.kinko-hit-main, .kinko-row-main')?.focus();

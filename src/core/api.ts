@@ -57,6 +57,7 @@ export interface Warning {
     | 'old-epoch-present' // 前の世代がまだ残っている
     | 'two-passwords' // 2 台で別々にパスワードを変え、両方が使える
     | 'damaged-key' // 鍵ファイルの控えが壊れている
+    | 'not-remembered' // 端末の記録を残せない
     | 'unknown-epoch'; // 前の世代と確かめられない世代がある（鍵が未着の新しい世代かもしれない）
   message: string;
   count: number;
@@ -68,7 +69,7 @@ export type VaultEvent =
   | { type: 'warnings' }
   /** 解除した時に、退避してあった書きかけを保存した */
   | { type: 'drafts'; saved: number; left: number }
-  | { type: 'progress'; label: string; done: number; total: number | null };
+  | { type: 'progress'; label: string; done: number; total: number | null; /** 利用者が始めた処理か */ byUser?: boolean };
 
 /** 退避する書きかけの、保存先。まだ 1 度も保存していないノートは、名前と場所 */
 export type DraftTarget = { id: Id; baseRevId: Id } | { name: string; parentId: Id | null };
@@ -186,9 +187,10 @@ export interface KinkoService {
   removeOldEpochs(opts?: { discard?: boolean }): Promise<void>;
 }
 
-/** 操作の一覧の 1 行。'line' は区切り線 */
+/** 操作の一覧の 1 行。'line' は区切り線、heading は下に続くまとまりの見出し */
 export type MenuEntry =
   | 'line'
+  | { heading: string }
   | { title: string; icon: string; tone?: 'warn' | 'danger'; checked?: boolean; disabled?: boolean; run?(): void };
 
 /** コピーした値のゆくえ。cleared: 消した / changed: 別の物がコピーされたので触れていない / failed: 消せなかった */
@@ -206,7 +208,8 @@ export interface NoteEditor {
   rest(): void;
   /** 書いている行を、見える所へ送る */
   reveal(): void;
-  insertSecret(): void;
+  /** atEnd は、カーソルの所でなく本文の末尾へ入れる */
+  insertSecret(atEnd?: boolean): void;
   /** ページ内検索で探す場所 */
   find: FindTarget;
   destroy(): void;
@@ -243,6 +246,8 @@ export interface KinkoHost {
   settings(): { idleMinutes: number; hideSeconds: number; retentionDays: number; openIn: 'read' | 'edit' };
   /** 短い知らせ。項目の名前や中身を入れないこと */
   notice(message: string): void;
+  /** 利用者が始めた長い処理が進んだ。途中で自動ロックしないようにする */
+  active?(): void;
   /** 値をコピーする。seconds は自動で消すまでの秒数（0 は自動で消さない）、end は消した結果 */
   copySecret(text: string): Promise<{ seconds: number; end: Promise<CopyEnd> }>;
   /** 平文のまま端末へ書き出す。呼ぶ前の確認は画面側で行う。 */

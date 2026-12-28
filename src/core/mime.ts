@@ -35,6 +35,7 @@ const TYPES: Record<string, string> = {
 export function guessMime(name: string): string {
   return TYPES[/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''] ?? 'application/octet-stream';
 }
-export function isText(mime: string | null): boolean {
-  return !!mime && (/^text\//.test(mime) || mime === 'application/json' || mime === 'application/xml');
+/** 文字として開けて、本文を探せる物か */
+export function isText(mime: string | null, name = ''): boolean {
+  return /^(?:text\/|application\/(?:json|xml)$)/i.test(mime ?? '') || /\.(?:md|markdown|txt|json|csv|ya?ml|toml|ini)$/i.test(name);
 }

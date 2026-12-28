@@ -148,6 +148,11 @@ async function boot(): Promise<void> {
         row.className = 'menu-separator';
         continue;
       }
+      if ('heading' in e) {
+        row.className = 'menu-item is-label';
+        row.textContent = e.heading;
+        continue;
+      }
       row.className = `menu-item tappable${e.tone === 'danger' ? ' is-warning' : ''}${e.disabled ? ' is-disabled' : ''}`;
       const icon = document.createElement('div');
       icon.className = 'menu-item-icon';

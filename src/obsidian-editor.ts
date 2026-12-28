@@ -6,7 +6,8 @@
 // 2. 使う前に、向け直しに要る口が全部そろっているかを確かめる。1 つでも無ければ理由を返し、
 //    画面側は自前の編集欄（src/ui/own-editor.ts）に切り替える。
 import type { EditorView } from '@codemirror/view';
-import { Component, EditorSuggest, MarkdownPreviewRenderer, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo } from 'obsidian';
+import MarkdownIt from 'markdown-it';
+import { Component, EditorSuggest, MarkdownPreviewRenderer, MarkdownPreviewView, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo, type Plugin } from 'obsidian';
 import type { EditorOptions, MenuEntry, NoteEditor } from './core/api.ts';
 import { editorFind, findMarks } from './ui/find-marks.ts';
 import { secretCards } from './ui/secret-cards.ts';
@@ -216,20 +217,125 @@ class LinkSuggest extends EditorSuggest<string> {
   }
 }
 
+// ---- 本体が塊で描く所（コールアウトと表）の仕切り ----
+//
+// 本体は、編集欄の中でもコールアウトと表だけは HTML に描き、ほかのプラグインの後処理に、その中身を渡す。
+// 金庫の編集欄の時だけ、本体の後処理だけを通す。
+
+type Processor = (el: HTMLElement, ctx: unknown) => unknown;
+interface PostContext {
+  el: HTMLElement;
+  addChild(child: Component): void;
+}
+type PostProcess = (this: unknown, app: object, ctx: PostContext, ...rest: unknown[]) => unknown;
+/** 仕切った app → 描いた物の中の、秘密の値を伏せる */
+const walled = new WeakMap<object, (ctx: PostContext) => void>();
+let unwall: (() => void) | null = null;
+
+interface Processors {
+  postProcessors?: Processor[];
+  unregisterPostProcessor(p: Processor): void;
+  unregisterCodeBlockPostProcessor(lang: string): void;
+}
+/** 本体が作る「登録を外す」控えの形。この呼び出しだけでできている物に限る */
+const UNDO = /^\(\)=>\{?(?:(?:[\w$]+\.unregister(?:CodeBlock)?PostProcessor\([\w$]+\)|this\.app\.workspace\.trigger\("post-processor-change"\))[,;]?)+\}?$/;
+/**
+ * プラグインが登録した後処理。本体は誰が登録したかを持たないので、プラグインごとの控えから聞き出す。
+ * 控えが呼ぶ口を 3 つとも空にしてから呼ぶので、登録はそのまま残る。
+ */
+function pluginProcessors(app: App, self: Plugin, renderer: Processors): Set<Processor> {
+  const found = new Set<Processor>();
+  const { workspace } = app;
+  const own = Object.getOwnPropertyDescriptor(workspace, 'trigger');
+  const { unregisterPostProcessor, unregisterCodeBlockPostProcessor } = renderer;
+  renderer.unregisterPostProcessor = (p) => void found.add(p);
+  renderer.unregisterCodeBlockPostProcessor = () => undefined;
+  workspace.trigger = () => undefined;
+  try {
+    const all = Object.values((app as unknown as { plugins: { plugins: Record<string, object> } }).plugins.plugins);
+    for (const plugin of new Set([...all, self]))
+      for (const undo of (plugin as { _events?: unknown[] })?._events ?? []) if (typeof undo === 'function' && UNDO.test(Function.prototype.toString.call(undo).replace(/\s+/g, ''))) (undo as () => void)();
+  } finally {
+    Object.assign(renderer, { unregisterPostProcessor, unregisterCodeBlockPostProcessor });
+    if (own) Object.defineProperty(workspace, 'trigger', own);
+    else delete (workspace as { trigger?: unknown }).trigger;
+  }
+  return found;
+}
+function wallRendering(app: App, self: Plugin): void {
+  if (unwall) return;
+  const view = MarkdownPreviewView as unknown as { postProcess?: PostProcess };
+  const renderer = MarkdownPreviewRenderer as unknown as Processors;
+  const { postProcess } = view;
+  const fail = (): never => {
+    throw new Error('コールアウトと表を、ほかのプラグインから仕切れません');
+  };
+  if (typeof postProcess !== 'function' || !Array.isArray(renderer.postProcessors) || typeof renderer.unregisterPostProcessor !== 'function' || typeof renderer.unregisterCodeBlockPostProcessor !== 'function') return fail();
+  // 何もしない物を 1 つ登録して、それを見つけられる版かを確かめる
+  const probe: Processor = () => undefined;
+  self.registerMarkdownPostProcessor(probe as () => void);
+  if (!renderer.postProcessors.includes(probe) || !pluginProcessors(app, self, renderer).has(probe)) return fail();
+
+  let known: Processor[] = [];
+  let ours: Processor[] = [];
+  const wall: PostProcess = function (from, ctx, ...rest) {
+    const cover = walled.get(from);
+    if (!cover) return postProcess.call(this, from, ctx, ...rest);
+    cover(ctx);
+    const all = renderer.postProcessors!;
+    // 表は 1 マスごとに呼ばれる。登録が変わった時だけ調べ直す
+    if (all.length !== known.length || all.some((p, i) => p !== known[i])) {
+      const theirs = pluginProcessors(app, self, renderer);
+      known = [...all];
+      ours = known.filter((p) => !theirs.has(p));
+    }
+    renderer.postProcessors = [...ours];
+    try {
+      return postProcess.call(this, from, ctx, ...rest);
+    } finally {
+      renderer.postProcessors = all;
+    }
+  };
+  view.postProcess = wall;
+  unwall = () => {
+    // 後から別のプラグインが重ねていたら、触らない（金庫の外では、元のまま通すだけ）
+    if (view.postProcess === wall) view.postProcess = postProcess;
+    unwall = null;
+  };
+}
+/** プラグインを止める時に、本体の描き方を元に戻す */
+export const releaseRendering = (): void => unwall?.();
+
 const SCHEME = String.raw`(?:[a-z][a-z0-9+.-]*:|[\\/]{2})`;
 /** 画像を外部から読む書き方。文字参照や \ で隠した物も、外部とみなす */
 const REMOTE_IMAGE = new RegExp(String.raw`!\[(?:\[|[^\]]{0,2000}\]\s*[([])\s*<?\s*(?:${SCHEME}|[^)\]\n]*[\\&])`, 'i');
 const REMOTE_REF = new RegExp(String.raw`^[ \t>]*\[[^\]\n]+\]:\s*<?\s*(?:${SCHEME}|.*[\\&])`, 'im');
+const EXTERNAL = new RegExp(`^\\s*${SCHEME}`, 'i');
+/** 書き方の決まり（CommonMark）どおりに読む。どの宛先も、そのまま返させる */
+const reader = new MarkdownIt({ html: false });
+reader.validateLink = () => true;
+reader.normalizeLink = (url) => url;
+/** 記号の並びでは見落とす書き方（入れ子の [ ] など）も含めて、外部の画像があるか */
+function remoteImage(text: string): boolean {
+  if (!/!\[(?!\[)/.test(text)) return false;
+  // 打つたびに調べるので、画像のある段落だけを読む
+  for (const part of text.split(/\n[ \t>]*\n/)) {
+    if (!/!\[(?!\[)/.test(part)) continue;
+    for (const token of reader.parse(part, {}))
+      for (const t of token.children ?? []) if (t.type === 'image' && EXTERNAL.test(String(t.attrGet('src') ?? ''))) return true;
+  }
+  return false;
+}
 const HTML = /<[a-z][^>]*=|<(?:style|link|script|iframe|object|embed|base|meta|svg|img|video|audio)\b/i;
 /**
  * 整えて見せると、外部を読みに行くか、ほかのプラグインに中身を渡す書き方があるか。
  * ある間は、記号のままの表示（ソースモード）にする。
  */
 export function unsafeToRender(text: string): boolean {
-  if (/^---\r?\n/.test(text) || REMOTE_IMAGE.test(text) || HTML.test(text)) return true;
+  if (/^---\r?\n/.test(text) || REMOTE_IMAGE.test(text) || HTML.test(text) || remoteImage(text)) return true;
   if (/!\[(?!\[)/.test(text) && REMOTE_REF.test(text)) return true;
   const known = (MarkdownPreviewRenderer as unknown as { codeBlockPostProcessors?: object }).codeBlockPostProcessors;
-  for (const m of text.matchAll(/^[ \t>*+-]*(?:`{3,}|~{3,})[ \t]*([^\s`~{]+)/gm)) {
+  for (const m of text.matchAll(/^[ \t>*+\-\d.)]*(?:`{3,}|~{3,})[ \t]*([^\s`~{]+)/gm)) {
     const lang = m[1]!;
     if (lang !== 'secret' && (!known || lang === 'query' || Object.hasOwn(known, lang) || Object.hasOwn(known, lang.toLowerCase()))) return true;
   }
@@ -237,11 +343,12 @@ export function unsafeToRender(text: string): boolean {
 }
 
 /** 使えるなら、編集欄を作る関数を返す。この版では使えない時は、理由（文）を返す */
-export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: MenuEntry[]) => void): ((parent: HTMLElement, options: EditorOptions) => NoteEditor) | string {
-  const app = plainApp as InternalApp;
+export function obsidianEditor(plugin: Plugin, menu: (ev: MouseEvent, entries: MenuEntry[]) => void): ((parent: HTMLElement, options: EditorOptions) => NoteEditor) | string {
+  const app = plugin.app as InternalApp;
   let Base: EditModeClass;
   try {
     Base = editModeClass(app);
+    wallRendering(app, plugin);
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
@@ -285,7 +392,7 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       override async onContextMenu(ev: MouseEvent): Promise<void> {
         if (Platform.isMobile) return; // スマホは、端末の選択のメニューに任せる
         ev.preventDefault();
-        menu(ev, contextEntries(this.editor, insertSecret));
+        menu(ev, contextEntries(this.editor, () => insertSecret()));
       }
     }
 
@@ -315,6 +422,22 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       app.mobileToolbar?.update();
     };
 
+    // コールアウトの中の秘密の値も、伏せたカードで見せる
+    walled.set(owner.app, (ctx) => {
+      for (const code of ctx.el.querySelectorAll('pre > code[class~="language-secret" i]')) {
+        const raw = code.textContent ?? '';
+        const card = options.secretCard(raw, () => {
+          const at = ed.cm.state.doc.toString().indexOf(raw.split('\n')[0]!);
+          if (at < 0) return;
+          ed.cm.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+          ed.focus();
+        });
+        code.parentElement!.replaceWith(card.el);
+        const child = new Component();
+        child.register(card.destroy);
+        ctx.addChild(child);
+      }
+    });
     const ed = new KinkoEditMode(owner.app, box, owner);
     owner.editMode = ed;
     const destroy = (): void => {
@@ -361,9 +484,9 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       const names = await options.importFiles(files);
       if (names.length) ed.editor.replaceSelection(names.map((n) => `![[${n}]]`).join('\n'));
     }
-    function insertSecret(): void {
+    function insertSecret(atEnd = false): void {
       const { doc, selection } = ed.cm.state;
-      const line = doc.lineAt(selection.main.head);
+      const line = doc.lineAt(atEnd ? doc.length : selection.main.head);
       const empty = !line.text.trim();
       const from = empty ? line.from : line.to;
       const head = empty ? '```secret\nID: ' : '\n```secret\nID: ';
