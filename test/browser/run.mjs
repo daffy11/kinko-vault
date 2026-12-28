@@ -330,7 +330,24 @@ async function run(name) {
     // 1 タップで解除の窓が出て、解除すると、その場に中身が並ぶ
     assert.match(await tree(), /金庫[\s\S]*ロック中/);
     assert.equal(await page.isVisible('.nav-item >> text=Kinko'), false, '暗号ファイルのフォルダーが見えている');
+    // 窓の入れ物は、どの web view でもキーボードの上までで、キーボードの分を二重に引かない（iPhone のサイドバーで潰れた）
+    const sheetFits = async () =>
+      assert.deepEqual(
+        await page.evaluate(() => {
+          const s = document.documentElement.style;
+          const sheet = document.querySelector('.kinko-sheet');
+          const box = sheet.parentElement;
+          box.style.position = 'absolute'; // 本体の app.css の代わり
+          const full = sheet.offsetHeight;
+          s.setProperty('--keyboard-height', '300px');
+          const got = [getComputedStyle(box).bottom, sheet.offsetHeight === full];
+          s.removeProperty('--keyboard-height');
+          return got;
+        }),
+        ['300px', true],
+      );
     await page.click('.kinko-tree .tree-item-self');
+    await sheetFits();
     await page.fill('.modal .kinko-pw-input', 'correct horse battery staple');
     await page.click('.modal button[type=submit]');
     await page.waitForFunction(() => document.querySelector('.kinko-tree').innerText.includes('PLAINNAME'));
@@ -421,6 +438,7 @@ async function run(name) {
     // 入口のファイル。中身は番号だけ
     await page.locator('.kinko-tree >> text=PLAINNOTE').click({ button: 'right' });
     await page.evaluate(() => menus[0].pick('ファイル一覧に入口を置く'));
+    await sheetFits();
     await page.fill('.modal .kinko-input', '入口');
     await page.click('.modal button:has-text("入口を置く")');
     await page.waitForFunction(() => app.notes.has('入口.kinko'));

@@ -18,7 +18,8 @@
         border-radius: 22px;
         background: rgba(140, 140, 150, 0.45);
       }
-      .has-native-chrome .native-pill {
+      /* サイドバーと設定の web view は、このボタンより手前に出る */
+      .has-native-chrome:not(.is-sidebar-web-view, .is-native-sheet) .native-pill {
         display: block;
       }
     </style>

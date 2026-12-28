@@ -266,13 +266,10 @@ export default class KinkoPlugin extends Plugin {
     const phase = this.service.phase();
     if (phase === 'unlocked') return Promise.resolve(true);
     this.unlocking ??= new Promise<boolean>((done) => {
-      const modal = new Modal(this.app);
+      const { modal, body } = sheetModal(this.app, phase === 'absent' ? '金庫を作る' : '金庫を開く');
       const { service } = this;
-      modal.modalEl.addClass('kinko-sheet', 'kinko-unlock');
+      modal.modalEl.addClass('kinko-unlock');
       modal.modalEl.toggleClass('mod-create', phase === 'absent');
-      modal.setTitle(phase === 'absent' ? '金庫を作る' : '金庫を開く');
-      const body = modal.contentEl.createDiv({ cls: 'kinko-root' });
-      body.toggleClass('kinko-is-mobile', Platform.isMobile);
       const stop = service.on((ev) => ev.type === 'phase' && modal.close());
       modal.onClose = () => {
         stop();
@@ -578,11 +575,7 @@ export default class KinkoPlugin extends Plugin {
           modal.open();
         }),
       sheet: ({ title, onClose }) => {
-        const modal = new Modal(this.app);
-        modal.modalEl.addClass('kinko-sheet');
-        modal.setTitle(title);
-        const body = modal.contentEl.createDiv({ cls: 'kinko-root' });
-        body.toggleClass('kinko-is-mobile', Platform.isMobile);
+        const { modal, body } = sheetModal(this.app, title);
         const close = (): void => (modal.containerEl.hide(), wipeEl(body), modal.close());
         modal.onClose = () => {
           this.popups.delete(close);
@@ -633,6 +626,17 @@ export default class KinkoPlugin extends Plugin {
       setIcon: (el, icon) => setIcon(el, icon),
     };
   }
+}
+
+/** 金庫の小さな窓。全部ここで作る（置き場と大きさは styles.css の kinko-sheet） */
+function sheetModal(app: App, title: string): { modal: Modal; body: HTMLElement } {
+  const modal = new Modal(app);
+  modal.containerEl.addClass('kinko-sheet-space');
+  modal.modalEl.addClass('kinko-sheet');
+  modal.setTitle(title);
+  const body = modal.contentEl.createDiv({ cls: 'kinko-root' });
+  body.toggleClass('kinko-is-mobile', Platform.isMobile);
+  return { modal, body };
 }
 
 /** 打って絞り込む選択。フォルダーの移動先など */

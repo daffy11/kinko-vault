@@ -19,6 +19,15 @@ const FRAMES = [
   { name: '縦・固定のバー・キーボード', nav: false, w: 390, h: 844, kb: 336 },
   { name: '小さい縦（SE）・キーボード', nav: true, w: 375, h: 667, kb: 260, top: 20, bottom: 0 },
   { name: '横', nav: true, w: 844, h: 390, kb: 0, top: 0, bottom: 21 },
+  // 窓は、押した所の web view に出る。iPhone のサイドバーと設定は、本体とは別の web view で、窓の入れ物の決まりも違う
+  { name: '窓・本体・大きい縦・キーボード', windows: true, nav: true, w: 440, h: 956, kb: 346, top: 62 },
+  { name: '窓・本体・横・キーボード', windows: true, nav: true, w: 844, h: 390, kb: 209, top: 0, bottom: 21 },
+  { name: '窓・サイドバー', windows: true, place: 'is-sidebar-web-view', nav: true, w: 402, h: 874, kb: 0, top: 62 },
+  { name: '窓・サイドバー・キーボード', windows: true, place: 'is-sidebar-web-view', nav: true, w: 402, h: 874, kb: 335, top: 62 },
+  { name: '窓・サイドバー・小さい縦（SE）・キーボード', windows: true, place: 'is-sidebar-web-view', nav: true, w: 375, h: 667, kb: 304, top: 20, bottom: 0 },
+  { name: '窓・サイドバー・横・キーボード', windows: true, place: 'is-sidebar-web-view', nav: true, w: 844, h: 390, kb: 209, top: 0, bottom: 21 },
+  { name: '窓・設定のシート', windows: true, place: 'is-native-sheet', nav: true, w: 402, h: 802, kb: 0, top: 0 },
+  { name: '窓・設定のシート・キーボード', windows: true, place: 'is-native-sheet', nav: true, w: 402, h: 802, kb: 335, top: 0 },
 ];
 
 const open = (p, name) => p.evaluate((n) => window.__kinkoHarness.openItemByName(n), name);
@@ -37,6 +46,8 @@ const find = async (p, word) => {
 };
 /** 金庫の外（Obsidian のメニュー）が手前に出ている画面。部品に届くかは調べず、画像だけを残す */
 const LOOK = true;
+/** 窓が出る画面。windows の枠では、これだけを試す */
+const isWindow = (name) => /^(20|21|4[1-9]) /.test(name);
 /** [名前, 金庫の状態, 開き方, 画像だけか]。同じ状態が続く間は、読み込み直さない */
 const SCREENS = [
   ['01 作成', 'absent', async () => undefined],
@@ -88,6 +99,7 @@ const SCREENS = [
   ['18 そのほかのファイル', 'demo', async (p) => (await open(p, '秘密鍵バックアップ.bin'), await p.waitForSelector('.kinko-media-body .kinko-empty'))],
   ['19 音声', 'demo', async (p) => (await open(p, '音声メモ.wav'), await p.waitForSelector('.kinko-audio-player'))],
   ['20 書き出しの確認', 'demo', async (p) => {
+    if (!(await p.isVisible('.kinko-audio-player'))) await open(p, '音声メモ.wav');
     await button(p, 'このファイルの操作');
     await pick(p, '端末へ書き出す');
     await p.waitForSelector('.modal');
@@ -129,11 +141,29 @@ const SCREENS = [
   ['40 タブ・本体の編集欄・分岐', 'native:demo', async (p) => (await open(p, '共同編集メモ.md'), await p.waitForSelector('.kinko-tab .kinko-notice-warn:visible'))],
   ['41 解除の窓', 'tab:locked', async (p) => (await p.evaluate(() => window.__kinkoHarness.openUnlock()), await p.waitForSelector('.kinko-unlock .kinko-pw-input'))],
   ['42 作成の窓', 'tab:absent', async (p) => (await p.evaluate(() => window.__kinkoHarness.openUnlock()), await p.waitForSelector('.kinko-unlock .kinko-pw-input'))],
+  ['43 解除の窓・違うパスワード', 'tab:locked', async (p) => {
+    await p.evaluate(() => (window.__kinkoHarness.closePopups(), window.__kinkoHarness.openUnlock()));
+    await p.fill('.kinko-unlock .kinko-pw-input', '違うパスワード');
+    await p.click('.kinko-unlock .kinko-auth-submit');
+    await p.waitForSelector('.kinko-unlock .kinko-auth-status[data-state="error"]', { timeout: 20_000 });
+  }],
+  ['44 見当たらない金庫の窓', 'tab:missing', async (p) => (await p.evaluate(() => window.__kinkoHarness.openUnlock()), await p.waitForSelector('.kinko-unlock .kinko-lost'))],
+  ['45 名前を変える窓', 'demo', async (p) => {
+    await button(p, 'アカウントと秘密メモ の操作');
+    await pick(p, '名前を変更');
+    await p.waitForSelector('.modal .kinko-input');
+  }],
+  ['46 ごみ箱へ移す確認', 'demo', async (p) => {
+    await p.click('.modal [aria-label="閉じる"]');
+    await button(p, 'アカウントと秘密メモ の操作');
+    await pick(p, 'ごみ箱へ移動');
+    await p.waitForSelector('.modal');
+  }],
   ['24 設定と警告', 'reencrypt', async (p) => (await p.evaluate(() => window.__kinkoHarness.openSettings()), await p.waitForSelector('.kinko-callout-warn'))],
 ];
 
 /** ブラウザーの中で動く。指で送れる欄だけを送って、全部の部品が、バーにも端にも隠れずに見えるかを調べる */
-function inspect(atTop) {
+function inspect([atTop, whole]) {
   const bad = [];
   const root = document.querySelector('.kinko-root');
   const modal = document.querySelector('.modal-container');
@@ -143,6 +173,13 @@ function inspect(atTop) {
   // 浮いているボタンの高さの所は、送って隠れてもよいが、押す物はその下で押せる
   const top = Math.max(host.top, ...pills.map((r) => r.bottom));
   const keyboard = document.getElementById('keyboard').getBoundingClientRect();
+  if (modal) {
+    // 空いている高さが余っているのに、窓が縮んで中身を隠していない
+    const [box, content] = [modal.querySelector('.modal'), modal.querySelector('.modal-content')];
+    const room = (keyboard.height ? keyboard.top : innerHeight) - box.getBoundingClientRect().top;
+    const [need, has] = [content.scrollHeight, content.clientHeight];
+    if (need > has + 1 && (whole || box.offsetHeight < room - 24)) bad.push(`窓が ${box.offsetHeight}px に縮んで、中身 ${need}px のうち ${has}px しか見えない（空いている高さは ${Math.round(room)}px）`);
+  }
   const bottom = Math.min(host.bottom, modal ? (keyboard.height ? keyboard.top : Infinity) : bar.top > host.top ? bar.top : Infinity);
   const label = (e) => `${e.tagName.toLowerCase()}「${(e.getAttribute('aria-label') || e.textContent || e.placeholder || e.type || '').trim().slice(0, 18)}」`;
   const visible = (e) => e.checkVisibility({ visibilityProperty: true }) && e.getClientRects().length > 0;
@@ -220,22 +257,23 @@ let failed = 0;
 let reached = 0;
 let count = 0;
 const setKeyboard = (p, f, on) =>
-  p.evaluate(([kb, top, bottom]) => {
+  p.evaluate(([kb, top, bottom, place]) => {
     const s = document.documentElement.style;
     s.setProperty('--keyboard-height', `${kb}px`);
     s.setProperty('--safe-area-inset-top', `${top}px`);
     // 本体は、iOS から受け取った位置をここへ入れる。横向きでは、余白より下に来る
-    s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
-    s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
+    // 別の web view へは、写されない
+    if (!place) s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
+    if (!place) s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
     s.setProperty('--safe-area-inset-bottom', `${kb ? 0 : bottom}px`);
     // 本物の app.css で試す時も、キーボードの場所を塗る
     document.getElementById('keyboard').style.cssText = `position:fixed;inset:auto 0 0;height:${kb}px;background:#70747c`;
-  }, [on ? f.kb : 0, f.top ?? 59, f.bottom ?? 34]);
+  }, [on ? f.kb : 0, f.top ?? 59, f.bottom ?? 34, f.place]);
 
 /** scenario は、金庫の状態。普段のタブで開く画面は、前に tab: を付ける */
 async function load(p, f, scenario) {
   const [state, view = ''] = scenario.split(':').reverse();
-  await p.goto(`${server.baseUrl}/phone.html?scenario=${state}&view=${view && 'tab'}&editor=${view}&mobile=1&theme=dark&body=${f.nav ? 'is-floating-nav,has-native-chrome' : ''}&type=${view ? 'kinko-item' : ''}`);
+  await p.goto(`${server.baseUrl}/phone.html?scenario=${state}&view=${view && 'tab'}&editor=${view}&mobile=1&theme=dark&body=${[f.nav && 'is-floating-nav,has-native-chrome', f.place].filter(Boolean).join()}&type=${view ? 'kinko-item' : ''}`);
   await p.waitForFunction(() => window.__kinkoHarness, null, { timeout: 30_000 });
 }
 
@@ -243,16 +281,16 @@ async function runFrame(f, index) {
   const context = await browser.newContext({ viewport: { width: f.w, height: f.h }, isMobile: true, hasTouch: true });
   const p = await context.newPage();
   // 本体と同じく、画面を開く前から、上の余白が決まっている
-  await p.addInitScript(([top, bottom]) => {
+  await p.addInitScript(([top, bottom, place]) => {
     const set = () => {
       const s = document.documentElement.style;
       s.setProperty('--safe-area-inset-top', `${top}px`);
       s.setProperty('--safe-area-inset-bottom', `${bottom}px`);
-      s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
-      s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
+      if (!place) s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
+      if (!place) s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
     };
     document.documentElement ? set() : document.addEventListener('readystatechange', set, { once: true });
-  }, [f.top ?? 59, f.bottom ?? 34]);
+  }, [f.top ?? 59, f.bottom ?? 34, f.place]);
   const lines = [];
   const problem = (screen, message) => {
     failed++;
@@ -264,7 +302,7 @@ async function runFrame(f, index) {
     await p.route('**/obsidian-frame.css', (r) => r.fulfill({ contentType: 'text/css', body: realCss.replace(/url\((?!["']?data:)[^)]*\)/g, 'none') }));
   }
   let state = '';
-  for (const [name, scenario, go, look] of SCREENS) {
+  for (const [name, scenario, go, look] of SCREENS.filter(([name]) => !f.windows || isWindow(name))) {
     try {
       if (state !== scenario) {
         await load(p, f, scenario);
@@ -279,7 +317,7 @@ async function runFrame(f, index) {
         await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
         continue;
       }
-      const r = await p.evaluate(inspect, /タブ・(ノート|分岐|長い題|本体の編集欄)/.test(name) && !f.kb);
+      const r = await p.evaluate(inspect, [/タブ・(ノート|分岐|長い題|本体の編集欄)/.test(name) && !f.kb, /解除の窓/.test(name)]);
       reached += r.reached;
       if (!r.reached) problem(name, '調べる部品が 1 つも無い');
       // 検索の結果は、送らなくても 1 件目が見える
@@ -298,7 +336,7 @@ async function runFrame(f, index) {
     }
   }
   // 入力欄に触れてキーボードが出た時、その欄とボタンが見える所に来る
-  if (f.kb) {
+  if (f.kb && !f.windows) {
     for (const [scenario, field] of [['absent', '.kinko-new-pw .kinko-field:nth-child(1) input'], ['absent', '.kinko-new-pw .kinko-field:nth-child(2) input'], ['locked', '.kinko-pw-input']]) {
       await load(p, f, scenario);
       await setKeyboard(p, f, false);

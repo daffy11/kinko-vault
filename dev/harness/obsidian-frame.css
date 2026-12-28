@@ -137,7 +137,8 @@ select {
   height: 44px;
 }
 
-/* 小さな窓。本体は、画面の全体に重ねて真ん中に置く。キーボードの分は縮めない */
+/* 小さな窓。本体は、画面の全体に重ねて真ん中に置く。入れ物をキーボードの分だけ縮めるのは、
+   サイドバーと設定（iPhone では、別の web view になる）の中で開いた時だけ */
 .modal-container {
   position: absolute;
   inset: 0;
@@ -145,6 +146,9 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+body:is(.is-native-sheet, .is-sidebar-web-view) > .modal-container {
+  bottom: var(--keyboard-height);
 }
 .modal-bg {
   position: absolute;

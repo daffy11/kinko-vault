@@ -1,7 +1,7 @@
 {
   "id": "kinko-vault",
   "name": "Kinko Vault",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "1.8.7",
   "description": "Keep notes, images, PDFs and any other file in an encrypted safe folder, with names and folder structure hidden.",
   "author": "daffy11",

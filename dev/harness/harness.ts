@@ -205,7 +205,7 @@ async function boot(): Promise<void> {
     sheet({ title, onClose }) {
       // Obsidian の Modal と同じ入れ子とクラス名
       const container = document.createElement('div');
-      container.className = 'modal-container mod-dim';
+      container.className = 'modal-container mod-dim kinko-sheet-space';
       const bg = document.createElement('div');
       bg.className = 'modal-bg';
       const modal = document.createElement('div');

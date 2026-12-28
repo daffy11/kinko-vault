@@ -1857,6 +1857,14 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   gap: 8px;
   margin-top: 16px;
 }
+/* 窓の入れ物を、どこで開いても、画面の上端からキーボードの上端までにする。
+   本体は、普段の画面では縮めず、iPhone のサイドバーと設定（別の web view）ではキーボードの分だけ縮める。
+   窓の側でも引くと二重になって潰れるので、キーボードの分を引くのは、ここだけにする */
+.modal-container.kinko-sheet-space.kinko-sheet-space {
+  top: 0;
+  bottom: var(--keyboard-height, 0px);
+  height: auto;
+}
 /* いまの画面の上に、小さく出す。キーボードと、iPhone の右上のボタンに隠れないよう、上に寄せる */
 /* 題と閉じるボタンは動かさず、中身だけを送る */
 .kinko-sheet.modal {
@@ -1868,7 +1876,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   width: min(400px, calc(100% - 24px));
   max-width: none;
   min-height: 0;
-  max-height: calc(100% - var(--kinko-sheet-top) - var(--keyboard-height, 0px) - 12px);
+  max-height: calc(100% - var(--kinko-sheet-top) - 12px);
   margin: var(--kinko-sheet-top) auto 0;
   padding: 16px;
   border-radius: var(--radius-l);
@@ -1931,6 +1939,30 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-unlock .kinko-callout {
   margin-top: 12px;
+}
+/* 横向きの iPhone。キーボードを出すと高さが 180px ほどしか残らないので、詰めて、送らずに押せるようにする。
+   窓は左右のボタンに届かない幅なので、その下まで下げなくてよい */
+@media (orientation: landscape) and (max-height: 480px) {
+  .is-phone .kinko-sheet.modal {
+    --kinko-sheet-top: calc(var(--safe-area-inset-top, 0px) + 8px);
+    max-height: calc(100% - var(--kinko-sheet-top) - 8px);
+    padding-block: 8px;
+  }
+  .is-phone .kinko-sheet .modal-header {
+    margin: 0;
+  }
+  .is-phone .kinko-sheet .modal-header-button {
+    top: 6px;
+  }
+  .is-phone .kinko-unlock .kinko-auth[data-phase='locked'] .kinko-form {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+  }
+  .is-phone .kinko-unlock .kinko-auth[data-phase='locked'] .kinko-auth-status {
+    grid-column: 1 / -1;
+    min-height: 24px;
+  }
 }
 
 /* 移動先を選ぶ窓。Obsidian の選択の窓の中に出る */
