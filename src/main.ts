@@ -66,6 +66,7 @@ export default class KinkoPlugin extends Plugin {
     ];
     for (const [id, name, icon, otherwise] of anywhere) this.addCommand({ id, name, icon, callback: () => (this.activeUi()?.commands()[id] ?? otherwise)() });
     const here: [UiCommand, string, string][] = [
+      ['find', 'ページ内を検索', 'text-search'],
       ['toggle-mode', '編集と閲覧を切り替える', 'book-open'],
       ['insert-secret', '秘密の値の欄を入れる', 'key-round'],
     ];

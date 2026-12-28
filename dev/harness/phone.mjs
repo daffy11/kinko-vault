@@ -9,7 +9,7 @@ import { startHarnessServer } from './serve.mjs';
 
 const realCss = process.argv[2] ? await fs.readFile(process.argv[2], 'utf8') : null;
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'shots', realCss ? 'phone-real' : 'phone');
-await fs.rm(OUT, { recursive: true, force: true });
+if (!process.argv[3]) await fs.rm(OUT, { recursive: true, force: true });
 await fs.mkdir(OUT, { recursive: true });
 
 const FRAMES = [
@@ -46,6 +46,12 @@ const find = async (p, word) => {
 };
 /** 金庫の外（Obsidian のメニュー）が手前に出ている画面。部品に届くかは調べず、画像だけを残す */
 const LOOK = true;
+/** 開いているノートの中を探す。count は、帯に出るはずの件数 */
+const pageFind = async (p, word, count) => {
+  if (!(await p.isVisible('.kinko-find-input'))) await p.evaluate(() => window.__kinkoHarness.getUi().commands().find());
+  await p.fill('.kinko-find-input', word);
+  await p.waitForFunction((c) => document.querySelector('.kinko-find-count').textContent === c, count, { timeout: 5000 });
+};
 /** 窓が出る画面。windows の枠では、これだけを試す */
 const isWindow = (name) => /^(20|21|4[1-9]) /.test(name);
 /** [名前, 金庫の状態, 開き方, 画像だけか]。同じ状態が続く間は、読み込み直さない */
@@ -67,7 +73,7 @@ const SCREENS = [
   ['08 検索', 'demo', (p) => find(p, '端末')],
   ['09 検索で見つからない', 'demo', (p) => find(p, 'ぴょこぴょこ')],
   ['10 閲覧', 'demo', async (p) => {
-    await button(p, '検索をやめる');
+    if (await p.isVisible('.kinko-search-clear')) await button(p, '検索をやめる');
     await read(p, 'アカウントと秘密メモ.md');
     await p.waitForSelector('.kinko-secret');
     await p.waitForSelector('.kinko-embed-img');
@@ -159,6 +165,26 @@ const SCREENS = [
     await pick(p, 'ごみ箱へ移動');
     await p.waitForSelector('.modal');
   }],
+  ['50 ページ内検索・閲覧', 'demo', async (p) => {
+    await read(p, 'アカウントと秘密メモ.md');
+    await button(p, 'このノートの操作');
+    await pick(p, 'ページ内を検索');
+    await pageFind(p, 'obsidian', '1 / 1');
+  }],
+  ['51 ページ内検索・秘密の行', 'demo', (p) => pageFind(p, 'demo-token', '1 / 1')],
+  ['52 ページ内検索・見つからない', 'demo', (p) => pageFind(p, 'ぴょこぴょこ', '0 件')],
+  ['53 ページ内検索・編集', 'demo', async (p) => (await button(p, '編集'), await pageFind(p, 'ひょうじゅんけんさく', '近い 1 / 1'))],
+  ['54 タブ・ページ内検索', 'tab:demo', async (p) => (await p.waitForSelector('.kinko-tab .kinko-edit .kinko-secret'), await pageFind(p, 'シート', '0 件'), await pageFind(p, 'obsidian', '1 / 1'))],
+  ['55 タブ・ページ内検索・秘密の行', 'tab:demo', (p) => pageFind(p, 'demo-token', '1 / 1')],
+  ['56 タブ・ページ内検索・先頭の行', 'tab:demo', (p) => pageFind(p, '銀行', '1 / 2')],
+  ['57 タブ・ページ内検索・閲覧', 'tab:demo', async (p) => {
+    await p.evaluate(() => window.__kinkoHarness.getUi().commands()['toggle-mode']());
+    await p.waitForSelector('.kinko-tab .kinko-read .kinko-secret');
+    await pageFind(p, 'obsidian', '1 / 1');
+  }],
+  ['58 タブ・ページ内検索・分岐', 'tab:demo', async (p) => (await open(p, '共同編集メモ.md'), await p.waitForSelector('.kinko-tab .kinko-notice-warn:visible'), await pageFind(p, '端末', '1 / 1'))],
+  ['59 タブ・ページ内検索・本体の編集欄', 'native:demo', async (p) => (await p.waitForSelector('.kinko-tab .kinko-obsidian-editor .kinko-secret'), await pageFind(p, 'obsidian', '1 / 1'))],
+  ['60 タブ・ページ内検索・本体の編集欄・秘密の行', 'native:demo', (p) => pageFind(p, 'demo-token', '1 / 1')],
   ['24 設定と警告', 'reencrypt', async (p) => (await p.evaluate(() => window.__kinkoHarness.openSettings()), await p.waitForSelector('.kinko-callout-warn'))],
 ];
 
@@ -251,6 +277,22 @@ function inspect([atTop, whole]) {
   return { bad: [...new Set(bad)], reached };
 }
 
+/** ブラウザーの中で動く。いま見ている当たりが、検索の帯と、下のバーやキーボードの間に見えているか */
+function foundSeen() {
+  const box = (s) => document.querySelector(s).getBoundingClientRect();
+  const bar = box('.kinko-find');
+  const pills = [...document.querySelectorAll('.native-pill')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect().bottom);
+  const bad = [];
+  if (bar.top < Math.max(box('.view-content').top, ...pills) - 1) bad.push(`検索の帯が、右上のボタンに重なる（上端 ${Math.round(bar.top)}）`);
+  if (document.activeElement !== document.querySelector('.kinko-find-input')) bad.push('検索の欄に、焦点が無い');
+  if (document.querySelector('.kinko-find-count').textContent === '0 件') return document.querySelector('.kinko-found, .kinko-is-now') ? [...bad, '0 件なのに、印が残っている'] : bad;
+  const now = document.querySelector('.kinko-is-now')?.getBoundingClientRect();
+  if (!now) return [...bad, 'いまの当たりに、印が無い'];
+  const bottom = Math.min(box('.view-content').bottom, box('.mobile-navbar').top > bar.top ? box('.mobile-navbar').top : Infinity, box('#keyboard').height ? box('#keyboard').top : Infinity);
+  if (now.top < bar.bottom - 1 || now.bottom > bottom + 1) bad.push(`いまの当たりが見えない（${Math.round(now.top)}〜${Math.round(now.bottom)}、見えるのは ${Math.round(bar.bottom)}〜${Math.round(bottom)}）`);
+  return bad;
+}
+
 const server = await startHarnessServer(0);
 const browser = await webkit.launch();
 let failed = 0;
@@ -277,9 +319,11 @@ async function load(p, f, scenario) {
   await p.waitForFunction(() => window.__kinkoHarness, null, { timeout: 30_000 });
 }
 
-async function runFrame(f, index) {
+/** 1 つの枠で、screens を順に開く */
+async function runScreens(f, index, screens, lines) {
   const context = await browser.newContext({ viewport: { width: f.w, height: f.h }, isMobile: true, hasTouch: true });
   const p = await context.newPage();
+  p.setDefaultTimeout(20_000);
   // 本体と同じく、画面を開く前から、上の余白が決まっている
   await p.addInitScript(([top, bottom, place]) => {
     const set = () => {
@@ -291,7 +335,6 @@ async function runFrame(f, index) {
     };
     document.documentElement ? set() : document.addEventListener('readystatechange', set, { once: true });
   }, [f.top ?? 59, f.bottom ?? 34, f.place]);
-  const lines = [];
   const problem = (screen, message) => {
     failed++;
     lines.push(`  ✗ ${screen}: ${message}`);
@@ -302,7 +345,7 @@ async function runFrame(f, index) {
     await p.route('**/obsidian-frame.css', (r) => r.fulfill({ contentType: 'text/css', body: realCss.replace(/url\((?!["']?data:)[^)]*\)/g, 'none') }));
   }
   let state = '';
-  for (const [name, scenario, go, look] of SCREENS.filter(([name]) => !f.windows || isWindow(name))) {
+  for (const [name, scenario, go, look] of screens) {
     try {
       if (state !== scenario) {
         await load(p, f, scenario);
@@ -317,6 +360,14 @@ async function runFrame(f, index) {
         await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
         continue;
       }
+      const finding = name.includes('ページ内検索');
+      if (finding) {
+        // 編集部品は、次の描画で送る。込んでいる時は遅れるので、落ち着くまで待つ
+        let left = await p.evaluate(foundSeen);
+        for (let i = 0; left.length && i < 10; i++) left = (await p.waitForTimeout(100), await p.evaluate(foundSeen));
+        for (const b of left) problem(name, b);
+        await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
+      }
       const r = await p.evaluate(inspect, [/タブ・(ノート|分岐|長い題|本体の編集欄)/.test(name) && !f.kb, /解除の窓/.test(name)]);
       reached += r.reached;
       if (!r.reached) problem(name, '調べる部品が 1 つも無い');
@@ -329,14 +380,14 @@ async function runFrame(f, index) {
         if (!seen) problem(name, '1 件目の結果が、見える範囲に無い');
       }
       for (const b of r.bad) problem(name, b);
-      await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
+      if (!finding) await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
     } catch (e) {
       problem(name, String(e.message).split('\n')[0]);
       state = '';
     }
   }
   // 入力欄に触れてキーボードが出た時、その欄とボタンが見える所に来る
-  if (f.kb && !f.windows) {
+  if (f.kb && screens.some(([name]) => name.startsWith('03'))) {
     for (const [scenario, field] of [['absent', '.kinko-new-pw .kinko-field:nth-child(1) input'], ['absent', '.kinko-new-pw .kinko-field:nth-child(2) input'], ['locked', '.kinko-pw-input']]) {
       await load(p, f, scenario);
       await setKeyboard(p, f, false);
@@ -354,6 +405,15 @@ async function runFrame(f, index) {
     }
   }
   await context.close();
+}
+/** 使い方: phone.mjs [app.css] [画面の番号の頭。5 なら 50〜59 だけ] */
+const only = process.argv[3] ?? '';
+async function runFrame(f, index) {
+  const lines = [];
+  const mine = SCREENS.filter(([name]) => name.startsWith(only) && (!f.windows || isWindow(name)));
+  // 検索の画面は、ほかの画面の続きではないので、並べて動かす
+  const groups = [mine.filter(([name]) => !name.includes('ページ内検索')), mine.filter(([name]) => name.includes('ページ内検索'))];
+  await Promise.all(groups.filter((g) => g.length).map((g) => runScreens(f, index, g, lines)));
   console.log([`${lines.length ? 'FAIL' : 'ok  '} ${f.name}（${f.w}×${f.h}、キーボード ${f.kb}）`, ...lines].join('\n'));
 }
 

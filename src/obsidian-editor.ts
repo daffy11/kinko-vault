@@ -5,8 +5,10 @@
 //    金庫の中の物へ向け直す。ファイルを作る・書く口は塞ぐ。
 // 2. 使う前に、向け直しに要る口が全部そろっているかを確かめる。1 つでも無ければ理由を返し、
 //    画面側は自前の編集欄（src/ui/own-editor.ts）に切り替える。
+import type { EditorView } from '@codemirror/view';
 import { Component, EditorSuggest, MarkdownPreviewRenderer, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo } from 'obsidian';
 import type { EditorOptions, MenuEntry, NoteEditor } from './core/api.ts';
+import { editorFind, findMarks } from './ui/find-marks.ts';
 import { secretCards } from './ui/secret-cards.ts';
 import { forgetTyping } from './ui/types.ts';
 
@@ -51,6 +53,7 @@ interface EditMode extends Component {
   destroy?(): void;
   toggleSource(): void;
   showSearch(replace?: boolean): void;
+  search?: { hide?(select?: boolean): void };
   getDynamicExtensions(): unknown[];
   onUpdate(update: { docChanged: boolean }, changed: boolean): void;
   triggerClickableToken(token: Token, newLeaf: unknown): void;
@@ -102,6 +105,9 @@ function shade<T extends object>(target: T, own: Record<string, unknown>, deny?:
     set: (t, key, value) => Reflect.set(t, key, value, t),
   });
 }
+/** 本体のページ内検索が、当たりに付ける印。これが付いた所は、隠れた記号や、表と折りたたみの中が見えるようになる */
+const MATCH = 'obsidian-search-match-highlight';
+type Highlights = Editor & { addHighlights?(ranges: { from: EditorPosition; to: EditorPosition }[], cls: string, replace: boolean, unfold: boolean): void; removeHighlights?(cls: string): void };
 const forbidden = async (): Promise<never> => {
   throw new Error('金庫の中では使えません');
 };
@@ -256,7 +262,7 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
         super.set(text, clear);
       }
       override getDynamicExtensions(): unknown[] {
-        return [...super.getDynamicExtensions(), cards];
+        return [...super.getDynamicExtensions(), cards.extension, findMarks];
       }
       override toggleSource(): void {
         // 記号の表示をやめてよいのは、整えても外へ出ない本文の時だけ
@@ -264,7 +270,9 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       }
       override onUpdate(update: { docChanged: boolean }, changed: boolean): void {
         super.onUpdate(update, changed);
-        if (update.docChanged && !quiet) options.onChange();
+        if (!update.docChanged) return;
+        if (!quiet) options.onChange();
+        options.onText();
       }
       override triggerClickableToken(token: Token): void {
         if (token.type === 'tag') options.openTag(token.text.replace(/^#/, ''));
@@ -291,7 +299,8 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       },
       getMode: () => 'source',
       toggleMode: options.onToggleMode,
-      showSearch: (replace?: boolean) => owner.editMode?.showSearch(replace),
+      // 置き換えは本体の欄、探すだけの時は金庫の検索（曖昧検索）
+      showSearch: (replace?: boolean) => (replace ? (options.onReplace(), owner.editMode?.showSearch(true)) : options.onFind()),
       save: options.onSave,
       saveImmediately: options.onSave,
       requestSave: () => undefined,
@@ -375,6 +384,7 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       },
       focus: () => ed.focus(),
       rest() {
+        ed.search?.hide?.(false);
         ed.cm.contentDOM.blur();
         ed.editorSuggest.close();
         leaveActive();
@@ -383,6 +393,15 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
         if (ed.cm.hasFocus) ed.cm.dispatch({ selection: ed.cm.state.selection, scrollIntoView: true });
       },
       insertSecret,
+      find: editorFind({
+        view: () => ed.cm as unknown as EditorView,
+        hidden: (at) => cards.hidden((ed.cm as unknown as EditorView).state, at),
+        uncover(range) {
+          const editor: Highlights = ed.editor;
+          if (!range) editor.removeHighlights?.(MATCH);
+          else editor.addHighlights?.([{ from: editor.offsetToPos(range.from), to: editor.offsetToPos(range.to) }], MATCH, true, true);
+        },
+      }),
       destroy,
     };
   };

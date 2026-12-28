@@ -200,7 +200,9 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
 
   function itemMenu(item: ItemInfo, at: MouseEvent | HTMLElement): void {
     const entries = actions.itemEntries(item);
-    if (entries.length) host.menu(at, entries);
+    // 開いているノートなら、その中を探せる
+    const find = detail.kind === 'note' && detail.view.itemId() === item.id && detail.view.commands().find;
+    if (entries.length) host.menu(at, find ? [{ title: 'ページ内を検索', icon: 'text-search', run: find }, 'line', ...entries] : entries);
   }
   function moreMenu(at: HTMLElement): void {
     const count = service.warnings().length;

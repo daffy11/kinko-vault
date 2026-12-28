@@ -63,7 +63,12 @@ class Card extends WidgetType {
 /** カーソルや選択の端が、欄の内側にあるか */
 const inside = (state: EditorState, b: Block): boolean => state.selection.ranges.some((r) => (r.anchor > b.from && r.anchor < b.to) || (r.head > b.from && r.head < b.to));
 
-export function secretCards(render: EditorOptions['secretCard']): Extension {
+export interface SecretCards {
+  extension: Extension;
+  /** その位置が、伏せたカードに隠れているか */
+  hidden(state: EditorState, at: number): boolean;
+}
+export function secretCards(render: EditorOptions['secretCard']): SecretCards {
   /** 欄の 1 行目の終わりへ、カーソルを入れる */
   function open(view: EditorView, box: HTMLElement): void {
     const from = view.posAtDOM(box);
@@ -96,11 +101,14 @@ export function secretCards(render: EditorOptions['secretCard']): Extension {
     view.dispatch({ selection: { anchor: Math.max(block.from + 1, Math.min(at, block.to - 1)) }, scrollIntoView: true });
     return true;
   };
-  return Prec.highest([
-    mine,
-    keymap.of([
-      { key: 'Backspace', run: (view) => enter(view, 'to') },
-      { key: 'Delete', run: (view) => enter(view, 'from') },
+  return {
+    extension: Prec.highest([
+      mine,
+      keymap.of([
+        { key: 'Backspace', run: (view) => enter(view, 'to') },
+        { key: 'Delete', run: (view) => enter(view, 'from') },
+      ]),
     ]),
-  ]);
+    hidden: (state, at) => state.field(mine).blocks.some((b) => at >= b.from && at <= b.to && !inside(state, b)),
+  };
 }

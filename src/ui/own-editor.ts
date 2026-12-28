@@ -2,11 +2,12 @@
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
+import { closeSearchPanel, findNext, findPrevious, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { EditorSelection, EditorState, type ChangeSpec } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import type { EditorOptions, KinkoHost, NoteEditor } from '../core/api.ts';
+import { editorFind, findMarks } from './find-marks.ts';
 import { secretCards } from './secret-cards.ts';
 import { el, forgetTyping, iconButton } from './types.ts';
 
@@ -33,6 +34,9 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
     });
     return true;
   };
+  const cards = options.markdown ? secretCards(options.secretCard) : null;
+  const jump = (step: 1 | -1) => (): boolean => (options.onFind(step), true);
+  const replace = (v: EditorView): boolean => (options.onReplace(), openSearchPanel(v));
   const box = el('div', 'kinko-own-editor');
   const view = new EditorView({
     parent: box,
@@ -48,23 +52,32 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ autocapitalize: 'sentences', autocorrect: 'on', spellcheck: 'true', 'aria-label': '本文' }),
         placeholder('ここに書く'),
-        options.markdown ? [markdown(), secretCards(options.secretCard)] : [],
+        cards ? [markdown(), cards.extension] : [],
+        findMarks,
         keymap.of([
           { key: 'Mod-s', preventDefault: true, run: () => (options.onSave(), true) },
           { key: 'Mod-e', preventDefault: true, run: () => (options.onToggleMode(), true) },
           { key: 'Mod-b', preventDefault: true, run: () => (wrap('**'), true) },
           { key: 'Mod-i', preventDefault: true, run: () => (wrap('*'), true) },
+          { key: 'Mod-f', preventDefault: true, run: () => (options.onFind(), true) },
+          { key: 'F3', preventDefault: true, run: jump(1), shift: jump(-1) },
+          { key: 'Mod-g', preventDefault: true, run: jump(1), shift: jump(-1) },
+          // 置き換えは、編集部品の欄を使う
+          { key: 'Mod-h', mac: 'Mod-Alt-f', preventDefault: true, run: replace },
+          { key: 'F3', scope: 'search-panel', preventDefault: true, run: findNext, shift: findPrevious },
           indentWithTab,
           ...defaultKeymap,
           ...historyKeymap,
-          ...searchKeymap,
+          ...searchKeymap.filter((k) => !['Mod-f', 'F3', 'Mod-g'].includes(k.key ?? '')),
         ]),
         EditorView.domEventHandlers({
           paste: (e) => files(e.clipboardData?.files) && (e.preventDefault(), true),
           drop: (e) => files(e.dataTransfer?.files) && (e.preventDefault(), true),
         }),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged && !quiet) options.onChange();
+          if (!u.docChanged) return;
+          if (!quiet) options.onChange();
+          options.onText();
         }),
       ],
     }),
@@ -143,7 +156,8 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
     link: () => wrap('[[', ']]'),
     more: () => indentMore(view),
     less: () => indentLess(view),
-    find: () => openSearchPanel(view),
+    find: () => options.onFind(),
+    replace: () => replace(view),
   };
   const insertSecret = (): void => {
     const { doc, selection } = view.state;
@@ -189,7 +203,8 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
             ['quote', '引用', run.quote!],
           ] as [string, string, () => void][])
         : []),
-      ['search', '本文の中を探す', run.find!],
+      ['search', 'ページ内を検索', run.find!],
+      ['replace', '置き換える', run.replace!],
     ];
     for (const b of all) scroll.append(b ? iconButton(host, ...b) : el('span', 'kinko-toolbar-sep'));
     bar.append(scroll, iconButton(host, 'chevron-down', 'キーボードを閉じる', () => view.contentDOM.blur()));
@@ -211,11 +226,15 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
       view.scrollDOM.scrollTop = scrollTop;
     },
     focus: () => view.focus(),
-    rest: () => view.contentDOM.blur(),
+    rest() {
+      closeSearchPanel(view);
+      view.contentDOM.blur();
+    },
     reveal() {
       if (view.hasFocus) view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'nearest', yMargin: 24 }) });
     },
     insertSecret,
+    find: editorFind({ view: () => view, hidden: (at) => cards?.hidden(view.state, at) ?? false }),
     destroy() {
       view.setState(EditorState.create());
       view.destroy();

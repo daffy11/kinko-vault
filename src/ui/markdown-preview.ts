@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
 import { tagAt } from '../core/search.ts';
+import { secretText } from './find-read.ts';
 import {
   clearEl,
   displayName,
@@ -418,6 +419,8 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
     const colon = line.search(/[:：]/);
     let value = colon > 0 ? line.slice(colon + 1).trim() : line;
     const row = el('div', 'kinko-secret-row');
+    let raw = line;
+    secretText.set(row, () => raw);
     const info = el('div', 'kinko-secret-info');
     const key = colon > 0 ? line.slice(0, colon).trim() : '値';
     const val = el('code', 'kinko-secret-val', HIDDEN);
@@ -458,7 +461,7 @@ export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() 
     row.append(info, eye, copy);
     card.append(row);
     cleanups.push(() => {
-      value = '';
+      value = raw = '';
       val.textContent = '';
     });
   }

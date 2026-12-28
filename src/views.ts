@@ -35,7 +35,7 @@ function drop(plugin: KinkoPlugin, ui: KinkoUi | null): void {
 /** ノートと同じホットキー。使えない時は Obsidian に渡す */
 function hotkeys(view: ItemView, ui: () => KinkoUi | null): void {
   view.scope = new Scope(view.app.scope);
-  for (const [key, id] of [['e', 'toggle-mode'], ['s', 'save']] as [string, UiCommand][])
+  for (const [key, id] of [['e', 'toggle-mode'], ['s', 'save'], ['f', 'find']] as [string, UiCommand][])
     view.scope.register(['Mod'], key, () => {
       const run = ui()?.commands()[id];
       run?.();
@@ -64,9 +64,10 @@ export class KinkoView extends ItemView {
   override getIcon(): string {
     return 'vault';
   }
-  /** 金庫を見ている時の「現在のファイル内を検索」は、金庫の検索欄へ移る */
+  /** 「現在のファイル内を検索」。ノートを開いていればその中を、そうでなければ金庫の全部を探す */
   showSearch(): void {
-    this.ui?.commands().search?.();
+    const run = this.ui?.commands();
+    (run?.find ?? run?.search)?.();
   }
   showLock(onLock: (() => void) | null): boolean {
     this.lockEl?.remove();
@@ -166,6 +167,7 @@ export class ItemPane {
     const item = id ? service.item(id) : null;
     this.plugin.fillMenu(menu, [
       ...(mode ? [{ title: mode === 'read' ? '編集する' : '閲覧する', icon: mode === 'read' ? 'pencil' : 'book-open', run: () => run['toggle-mode']?.() }] : []),
+      ...(run.find ? [{ title: 'ページ内を検索', icon: 'text-search', run: () => run.find?.() }] : []),
       ...(run['insert-secret'] ? [{ title: '秘密の値の欄を入れる', icon: 'key-round', run: () => run['insert-secret']?.() }] : []),
       ...(item ? this.plugin.itemEntries(item) : []),
       'line',
@@ -200,6 +202,10 @@ export class KinkoItemView extends ItemView {
   override getState(): Record<string, unknown> {
     const id = this.pane.itemId();
     return { ...super.getState(), ...(id && { id }) };
+  }
+  /** 「現在のファイル内を検索」 */
+  showSearch(): void {
+    this.pane.ui?.commands().find?.();
   }
   override async setState(state: unknown, result: ViewStateResult): Promise<void> {
     await super.setState(state, result);
@@ -236,6 +242,9 @@ export class EntryView extends FileView {
   }
   override getIcon(): string {
     return 'lock';
+  }
+  showSearch(): void {
+    this.pane.ui?.commands().find?.();
   }
   override canAcceptExtension(extension: string): boolean {
     return extension === ENTRY_EXT;

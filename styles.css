@@ -219,6 +219,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   border-color: var(--interactive-accent);
 }
 .kinko-root .kinko-pw input.kinko-pw-input,
+.kinko-root .kinko-find-field input.kinko-find-input,
 .kinko-root .kinko-search input.kinko-search-input {
   flex: 1 1 auto;
   min-width: 0;
@@ -385,7 +386,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   flex: none;
   padding: 8px 10px 6px;
 }
-.kinko-root .kinko-search {
+.kinko-root :is(.kinko-search, .kinko-find-field) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -397,10 +398,11 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   border-radius: var(--radius-m);
   background: var(--background-modifier-form-field);
 }
-.kinko-root .kinko-search:focus-within {
+.kinko-root :is(.kinko-search, .kinko-find-field):focus-within {
   border-color: var(--interactive-accent);
 }
-.kinko-root .kinko-search input.kinko-search-input {
+.kinko-root .kinko-search input.kinko-search-input,
+.kinko-root .kinko-find-field input.kinko-find-input {
   padding: 0;
   font-size: inherit;
 }
@@ -863,6 +865,80 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 .kinko-root .kinko-notice-warn .kinko-ico {
   color: inherit;
 }
+/* ページ内検索の帯。本文に重ねず、場所を取る */
+.kinko-root .kinko-find {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.kinko-root .kinko-find-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: var(--file-line-width, 700px);
+  margin-inline: auto;
+}
+.kinko-root .kinko-find-field {
+  margin-inline-end: 4px;
+  padding-inline-end: 10px;
+}
+.kinko-root .kinko-find-field.kinko-is-none {
+  background: color-mix(in srgb, var(--text-error) 14%, transparent);
+}
+.kinko-root .kinko-find-field.kinko-is-none:focus-within {
+  border-color: var(--text-error);
+}
+.kinko-root :is(.kinko-find-count, .kinko-find-near) {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kinko-root .kinko-is-none .kinko-find-count {
+  color: var(--text-error);
+}
+.kinko-root .kinko-find-near:not(:empty) {
+  order: 1;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--background-modifier-border);
+}
+/* 当たり。いま見ている物は、線で囲む。近いだけの物は、薄い色と点線で分ける */
+.kinko-root .kinko-found {
+  border-radius: 2px;
+  background: var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4)));
+}
+.kinko-root .kinko-found.kinko-is-near {
+  background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 30%, transparent);
+  text-decoration: underline dotted 1.5px;
+  text-underline-offset: 2px;
+}
+.kinko-root .kinko-found.kinko-is-now {
+  box-shadow: 0 0 0 2px var(--text-accent, var(--interactive-accent));
+}
+.kinko-root .kinko-found.kinko-is-near.kinko-is-now {
+  box-shadow: none;
+  outline: 2px dashed var(--text-accent, var(--interactive-accent));
+  outline-offset: 1px;
+}
+.kinko-root .kinko-secret-row.kinko-found-row {
+  background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 45%, transparent);
+}
+.kinko-root .kinko-secret-row.kinko-found-row.kinko-is-now {
+  box-shadow: inset 0 0 0 2px var(--text-accent, var(--interactive-accent));
+}
+/* 最後の行は、カードの角の丸みに合わせる */
+.kinko-root .kinko-secret-row.kinko-found-row:last-child {
+  border-radius: 0 0 calc(var(--radius-l) - 1px) calc(var(--radius-l) - 1px);
+}
+.kinko-root .kinko-secret-row.kinko-found-row.kinko-is-near {
+  background: color-mix(in srgb, var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4))) 22%, transparent);
+}
+.kinko-root .kinko-secret-row.kinko-found-row.kinko-is-near.kinko-is-now {
+  box-shadow: none;
+  outline: 2px dashed var(--text-accent, var(--interactive-accent));
+  outline-offset: -2px;
+}
 .kinko-root .kinko-read {
   flex: 1 1 0;
   min-height: 0;
@@ -890,6 +966,10 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-root .kinko-obsidian-editor > .markdown-source-view > .cm-editor > .cm-scroller {
   padding: 14px 18px 0;
+}
+/* 最後の行を、下のバーの上まで送れるようにする */
+.kinko-root .kinko-obsidian-editor > .markdown-source-view > .cm-editor > .cm-scroller .cm-content {
+  padding-bottom: calc(max(0px, var(--kinko-bottom)) + 24px);
 }
 /* 自前の編集欄 */
 .kinko-root .kinko-own-editor .cm-editor {
@@ -997,15 +1077,33 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 .kinko-tab .kinko-detail > .kinko-notice {
   margin-top: 0;
 }
-.is-phone .kinko-tab .kinko-detail > .kinko-notice:not([hidden]) {
+.is-phone .kinko-tab .kinko-detail > :is(.kinko-notice, .kinko-find):not([hidden]) {
   margin: calc(var(--kinko-top) - 4px) 12px 0;
   border: 0;
   border-radius: var(--radius-m);
 }
-.is-phone .kinko-tab .kinko-detail > .kinko-notice:not([hidden]) ~ .kinko-notice:not([hidden]) {
-  margin-top: 6px;
+.is-phone .kinko-tab .kinko-detail > .kinko-find:not([hidden]) {
+  margin-inline: 0;
+  padding-block: 0 6px;
+  border-radius: 0;
+}
+.is-phone .kinko-tab .kinko-detail > .kinko-find:not([hidden]):not(:has(~ .kinko-notice:not([hidden]))) {
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+/* 横向きでも、知らせの帯を本文と同じ幅にする */
+.is-phone .kinko-tab .kinko-detail > .kinko-notice:not([hidden]) {
+  box-sizing: border-box;
+  width: calc(100% - 24px);
+  max-width: var(--file-line-width, 700px);
+  margin-inline: auto;
 }
 .is-phone .kinko-tab .kinko-detail:has(> .kinko-notice:not([hidden])) > :is(.kinko-read, .kinko-edit) {
+  margin-top: 6px;
+}
+.is-phone .kinko-tab .kinko-detail > :is(.kinko-notice, .kinko-find):not([hidden]) ~ .kinko-notice:not([hidden]) {
+  margin-top: 6px;
+}
+.is-phone .kinko-tab .kinko-detail:has(> :is(.kinko-notice, .kinko-find):not([hidden])) > :is(.kinko-read, .kinko-edit) {
   --kinko-top: 14px;
   -webkit-mask-image: none;
   mask-image: none;
@@ -1987,9 +2085,12 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   gap: 6px;
   padding: 8px 12px 3px;
 }
-.kinko-is-mobile .kinko-search {
+.kinko-is-mobile :is(.kinko-search, .kinko-find-field) {
   padding-inline: 12px 5px;
   border-radius: 12px;
+}
+.kinko-is-mobile .kinko-find-field {
+  padding-inline-end: 12px;
 }
 .kinko-is-mobile .kinko-search-clear {
   width: 34px;

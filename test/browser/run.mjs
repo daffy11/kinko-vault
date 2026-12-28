@@ -1,5 +1,5 @@
 // プラグイン全体（main.ts・画面・Worker での 64 MiB の鍵導出）を、隔離したブラウザーで通しで試す。
-// 使い方: PLAYWRIGHT_BROWSERS_PATH=... node test/browser/run.mjs [webkit|chromium]
+// 使い方: PLAYWRIGHT_BROWSERS_PATH=... node test/browser/run.mjs [webkit|chromium|all] [この語を含む試験だけ。前の続きでない物に使う]
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -36,12 +36,14 @@ async function run(name) {
   const outside = [];
   page.on('request', (r) => !r.url().startsWith(url) && !/^(blob|data):/.test(r.url()) && outside.push(r.url()));
   const step = async (label, fn) => {
+    if (process.argv[3] && !label.includes(process.argv[3])) return;
     try {
       const extra = await fn();
       console.log(`ok   ${name}: ${label}${extra ? ` — ${extra}` : ''}`);
     } catch (e) {
       failed++;
-      console.log(`FAIL ${name}: ${label}\n     ${String(e.message).split('\n').slice(0, 12).join('\n     ')}`);
+      const line = /run\.mjs:(\d+)/.exec(String(e.stack).split(String(e.message)).at(-1))?.[1];
+      console.log(`FAIL ${name}: ${label}（${line} 行目）\n     ${String(e.message).split('\n').slice(0, 12).join('\n     ')}`);
     }
   };
   page.setDefaultTimeout(8000);
@@ -609,13 +611,143 @@ async function run(name) {
     assert.equal(await page.evaluate(() => plugin.screens.size), 0);
     await page.evaluate(() => plugin.onunload());
   });
+  await step('ページ内を検索: 右上のメニューから開き、値を出さずに当て、閲覧と編集で続き、ロックで何も残さない', async () => {
+    await page.evaluate(async () => {
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      await plugin.service.create('correct horse battery staple');
+      const body = ['# 控え', '', 'サーバの設定と、サーバーの設定', '', '```secret', '合言葉: HIMITSU-9921', '', 'サーバの鍵: 別の値', '```', '', ...Array.from({ length: 80 }, (_, i) => `${i} 行目`), '', '最後のKENSAKU と kensaku'];
+      globalThis.id = await plugin.service.createFile(null, '控え.md', null, new TextEncoder().encode(body.join('\n')));
+      await plugin.openItem(id);
+      // 本体の app.css の代わりに、画面の高さを決める
+      app.active.view.contentEl.style.cssText = 'height: 420px; overflow: hidden';
+    });
+    await page.waitForSelector('.kinko-tab .cm-content .kinko-secret');
+    const bar = () => page.evaluate(() => [document.querySelector('.kinko-find-count').textContent, document.querySelector('.kinko-find-near').textContent]);
+    const type = async (word, count, near = '') => {
+      await page.fill('.kinko-find-input', word);
+      await page.waitForFunction(([c, n]) => document.querySelector('.kinko-find-count').textContent === c && document.querySelector('.kinko-find-near').textContent === n, [count, near]).catch(async () => assert.deepEqual(await bar(), [count, near], word));
+    };
+    const now = () => page.locator('.kinko-is-now').evaluateAll((all) => all.map((e) => (e.matches('.kinko-secret-row') ? '行:' + e.firstElementChild.firstElementChild.textContent : e.textContent)));
+    /** 帯の表示と、いまの当たり。カードの行の囲みは、次の描画で付く */
+    const at = async (count, near, ...marks) => {
+      let got;
+      for (let i = 0; i < 20; i++) {
+        got = [...(await bar()), ...(await now())];
+        if (JSON.stringify(got) === JSON.stringify([count, near, ...marks])) return;
+        await page.waitForTimeout(50);
+      }
+      assert.deepEqual(got, [count, near, ...marks]);
+    };
+    /** いまの当たりが、帯の下の、見える範囲に来る */
+    const seen = async () => {
+      let got;
+      for (let i = 0; i < 20; i++) {
+        got = await page.evaluate(() => {
+          const box = (e) => ((r) => [Math.round(r.top), Math.round(r.bottom)])(e.getBoundingClientRect());
+          const all = [...document.querySelectorAll('.kinko-tab :is(.cm-scroller, .kinko-read)')].filter((e) => e.checkVisibility());
+          return [document.querySelector('.kinko-is-now'), document.querySelector('.kinko-find'), all[0]].map((e) => e && box(e));
+        });
+        const [hit, bar, area] = got;
+        if (hit && hit[0] >= bar[1] - 1 && hit[1] <= area[1] + 1) return;
+        await page.waitForTimeout(50);
+      }
+      assert.fail(`いまの当たりが見えない: 当たり・帯・本文 = ${JSON.stringify(got)}`);
+    };
+
+    // 右上の「…」から開く。閉じている間は、帯が場所を取らない
+    assert.equal(await page.isVisible('.kinko-find'), false);
+    await page.evaluate(() => {
+      const menu = new Menu();
+      app.active.view.onPaneMenu(menu, 'more-options');
+      menu.pick('ページ内を検索');
+    });
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'kinko-find-input', '開いても、欄に焦点が無い');
+    assert.equal(await page.evaluate(() => plugin.commands.has("find")), true, "命令に無い");
+
+    // そのままを先に、近い物を後ろに数え、前と次で回る
+    await type('サーバー', '1 / 1', '近い 2');
+    await at('1 / 1', '近い 2', 'サーバー');
+    await page.keyboard.press('Enter');
+    await at('近い 1 / 2', '', 'サーバ');
+    await page.keyboard.press('Enter');
+    await at('近い 2 / 2', '', '行:サーバの鍵');
+    await page.keyboard.press('Enter');
+    await at('1 / 1', '近い 2', 'サーバー');
+    await page.keyboard.press('Shift+Enter');
+    await at('近い 2 / 2', '', '行:サーバの鍵');
+    await page.click('.kinko-find [aria-label="次の当たり"]');
+    await at('1 / 1', '近い 2', 'サーバー');
+
+    // 画面の外の当たりへ送る
+    await type('ｋｅｎｓａｋｕ', '1 / 2');
+    await seen();
+    await type('ぴょこ', '0 件');
+    await at('0 件', '');
+
+    // 伏せた値は、打った時だけ、行を囲んで示す。値は画面のどこにも出さず、閉じてもカードを開かない
+    const shown = () => page.evaluate(() => /HIMITSU/.test(document.documentElement.outerHTML));
+    for (const mode of ['編集', '閲覧']) {
+      await type('himitsu-9921', '1 / 1');
+      await at('1 / 1', '', '行:合言葉');
+      await seen();
+      assert.equal(await shown(), false, `${mode}: 伏せた値が画面に出た`);
+      await type('himitsu-9912', '0 件');
+      await type('himitsu', '1 / 1');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.isVisible('.kinko-find'), false);
+      await page.waitForFunction(() => !document.querySelector('.kinko-found, .kinko-found-row, .kinko-is-now'));
+      assert.equal(await shown(), false, `${mode}: 閉じた後に、値が出た`);
+      // Ctrl+F・本体の検索の命令・プラグインの命令の、どれでも開き、前の語から続けられる
+      await page.evaluate((m) => (m === '編集' ? app.active.view.showSearch() : app.active.view.scope.keys.get('Mod+f')()), mode);
+      assert.equal(await page.inputValue('.kinko-find-input'), 'himitsu');
+      // 閲覧と編集を切り替えても、開いたまま探し直す
+      await type('kensaku', '1 / 2');
+      await page.evaluate(() => app.active.view.scope.keys.get('Mod+e')());
+      await page.waitForSelector(mode === '編集' ? '.kinko-tab .kinko-read .kinko-found' : '.kinko-tab .cm-content .kinko-found');
+      assert.equal((await bar())[0].endsWith('/ 2'), true);
+    }
+
+    // 書き足すと、数え直す。検索の印は、本文に混ざらない
+    await page.click('.kinko-tab .cm-content');
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' KENSAKU');
+    await page.waitForFunction(() => document.querySelector('.kinko-find-count').textContent.endsWith('/ 3'));
+    await page.keyboard.press('Control+s');
+    await page.waitForFunction(() => plugin.service.readText(id).then((t) => t.endsWith('最後のKENSAKU と kensaku KENSAKU') && !t.includes('kinko-')));
+
+    // 置き換えの欄と、検索の帯は、どちらか 1 つだけが出る
+    const panels = () => page.evaluate(() => [document.querySelector('.kinko-find').checkVisibility(), !!document.querySelector('.kinko-tab .cm-search')]);
+    await page.click('.kinko-tab .cm-content');
+    await page.keyboard.press('Control+h');
+    assert.deepEqual(await panels(), [false, true]);
+    await page.click('.kinko-tab .cm-content');
+    await page.keyboard.press('Control+f');
+    assert.deepEqual(await panels(), [true, false]);
+    await type('kensaku', '1 / 3');
+
+    // 打った語も中身も、どこにも書かない
+    const kept = () => page.evaluate(() => [...app.adapter.files].map(([k, v]) => k + new TextDecoder('latin1').decode(v)).join() + [...app.store].join() + JSON.stringify([plugin.data, { ...localStorage }, { ...sessionStorage }, app.active.getViewState(), app.active.view.getEphemeralState?.()]));
+    assert.doesNotMatch(await kept(), /kensaku|himitsu/i);
+    await page.evaluate(() => {
+      globalThis.held = [...document.querySelectorAll('.kinko-tab, .kinko-tab *')];
+      plugin.lock();
+    });
+    await page.waitForFunction(() => plugin.service.phase() === 'locked');
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(() => /kensaku|himitsu/i.exec(document.documentElement.outerHTML + held.map((e) => `${e.value ?? ''} ${e.textContent}`).join())?.[0]), undefined, 'ロックの後に、語か中身が残った');
+    assert.doesNotMatch(await kept(), /kensaku|himitsu/i);
+    await page.evaluate(() => plugin.onunload());
+  });
   await step('エラーの記録と、外への通信が無い', () => {
     assert.deepEqual(problems, []);
     assert.deepEqual(outside, []);
   });
   await browser.close();
 }
-await Promise.all((process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit']).map(run));
+await Promise.all((process.argv[2] && process.argv[2] !== 'all' ? [process.argv[2]] : ['chromium', 'webkit']).map(run));
 server.close();
 console.log(failed ? `失敗 ${failed}` : '全部合格');
 process.exit(failed ? 1 : 0);

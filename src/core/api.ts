@@ -1,5 +1,7 @@
 // 画面（src/ui）と中核（src/core）の境界。画面はこのファイルの型だけに依存する。
 
+import type { FindTarget } from './page-find.ts';
+
 export type Id = string;
 
 export type VaultPhase = 'absent' | 'locked' | 'unlocked';
@@ -200,11 +202,13 @@ export interface NoteEditor {
   /** 同期で届いた本文に差し替える。onChange は呼ばない */
   setText(text: string): void;
   focus(): void;
-  /** 閲覧に切り替えて、隠れた時。Obsidian の編集の命令が、隠れた本文に効かないようにする */
+  /** 閲覧に切り替えて隠れた時と、ページ内検索を開いた時。編集の命令が本文に効かないようにし、置き換えの欄を閉じる */
   rest(): void;
   /** 書いている行を、見える所へ送る */
   reveal(): void;
   insertSecret(): void;
+  /** ページ内検索で探す場所 */
+  find: FindTarget;
   destroy(): void;
 }
 export interface EditorOptions {
@@ -215,6 +219,12 @@ export interface EditorOptions {
   onChange(): void;
   onSave(): void;
   onToggleMode(): void;
+  /** ページ内検索を開く。step があれば、次（1）か前（-1）の当たりへ進む */
+  onFind(step?: 1 | -1): void;
+  /** 置き換えの欄を開く。ページ内検索の帯と 2 つ並べない */
+  onReplace(): void;
+  /** こちらで差し替えた時も含めて、本文が変わった */
+  onText(): void;
   /** [[名前]] と埋め込みを開く */
   openLink(target: string): void;
   openTag(tag: string): void;
@@ -260,7 +270,7 @@ export interface KinkoHost {
 }
 
 /** コマンドパレットやホットキーから呼ぶ操作 */
-export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'toggle-mode' | 'insert-secret' | 'save' | 'trash' | 'settings';
+export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'find' | 'toggle-mode' | 'insert-secret' | 'save' | 'trash' | 'settings';
 
 /** src/ui/index.ts が公開する関数の型 */
 export interface KinkoUi {

@@ -176,3 +176,13 @@ body:is(.is-native-sheet, .is-sidebar-web-view) > .modal-container {
 .modal-title {
   font-weight: 600;
 }
+/* 編集部品。本体の app.css の決まりと同じ */
+.markdown-source-view.mod-cm6 {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.markdown-source-view.mod-cm6 .cm-editor {
+  flex: 1 1;
+  min-height: 0;
+}

@@ -1,6 +1,9 @@
 // ノートと文字ファイルの画面。前からあるノートは閲覧で、新しいノートは編集で開く。
 import type { EditorOptions, Id, ItemInfo, KinkoHost, KinkoService, NoteEditor, UiCommand } from '../core/api.ts';
+import type { FindTarget } from '../core/page-find.ts';
 import { freeName, importFiles, safeName } from './files.ts';
+import { createFindBar } from './find-bar.ts';
+import { readFind } from './find-read.ts';
 import { buildSecretCard, mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
 import { createOwnEditor } from './own-editor.ts';
 import {
@@ -202,8 +205,23 @@ export function mountNoteView(
   const editHost = el('div', 'kinko-edit');
   const message = el('div', 'kinko-empty');
   message.hidden = true;
+  const inRead = readFind(readBody, readHost);
+  const finder = createFindBar(host, {
+    target: (): FindTarget | null => (!loaded ? null : mode === 'read' ? inRead : (editor?.find ?? null)),
+    toggled(open) {
+      // 検索の欄で打つ間、Obsidian の編集の命令と編集バーが、裏の本文に効かないようにする
+      if (open) return editor?.rest();
+      if (mode === 'edit' && !host.mobile) editor?.focus();
+    },
+  });
+  root.addEventListener('keydown', (e) => {
+    const by = e.shiftKey ? -1 : 1;
+    if (!finder.isOpen() || e.defaultPrevented || !(e.key === 'F3' || (e.key.toLowerCase() === 'g' && (e.ctrlKey || e.metaKey)))) return;
+    e.preventDefault();
+    finder.step(by);
+  });
   if (bar) root.append(bar.root);
-  root.append(conflict, remote, readHost, editHost, message);
+  root.append(finder.el, conflict, remote, readHost, editHost, message);
   container.append(root);
 
   function setStatus(s: Status, detail = ''): void {
@@ -250,6 +268,7 @@ export function mountNoteView(
       if (tab) editor.slot.append(head);
       if (focus) editor.focus();
     }
+    finder.refresh();
     // 読んでいた所の近くから続ける
     if (moved)
       window.requestAnimationFrame(() => {
@@ -286,6 +305,9 @@ export function mountNoteView(
       },
       onSave: () => void save().catch(() => undefined),
       onToggleMode: () => setMode('read'),
+      onFind: (step) => (step ? finder.step(step) : finder.open()),
+      onReplace: () => finder.close(),
+      onText: () => finder.refresh(),
       openLink(target) {
         if (isAllowedExternalUrl(target)) return host.openExternal(target);
         const to = find(target);
@@ -509,7 +531,7 @@ export function mountNoteView(
     edit: () => setMode('edit'),
     dirty: () => unnamed() || (loaded && (!!busy || changed())),
     flush: (orStash = false) => (orStash ? (closing ??= settleOrStash().finally(() => (closing = null))) : settle(false)),
-    reveal: () => editor?.reveal(),
+    reveal: () => (finder.hasFocus() ? finder.show() : editor?.reveal()),
     onItemsUpdated() {
       if (isStale() || !item) return;
       const latest = service.item(item.id);
@@ -526,6 +548,7 @@ export function mountNoteView(
       } else void load(latest.revId);
     },
     commands: () => ({
+      ...(loaded && { find: () => finder.open() }),
       ...(md && loaded && { 'toggle-mode': () => setMode(mode === 'read' ? 'edit' : 'read') }),
       ...(md && mode === 'edit' && editor && { 'insert-secret': () => editor?.insertSecret() }),
       ...(mode === 'edit' && loaded && { save: () => void save().catch(() => undefined) }),
@@ -533,6 +556,7 @@ export function mountNoteView(
     destroy() {
       destroyed = true;
       stopTimer();
+      finder.destroy();
       editor?.destroy();
       preview?.destroy();
       editor = preview = null;

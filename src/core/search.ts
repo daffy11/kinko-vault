@@ -18,18 +18,19 @@ const variants = new Map<string, string>();
 }
 const VARIANT = new RegExp(`[${[...variants.keys()].join('')}]`, 'gu');
 
-/**
- * 全角と半角、大文字と小文字、ひらがなとカタカナ、異体字（髙と高など）、長音やハイフンの有無、番号の区切りの違いを無くす。
- * 行の数は変わらない。
- */
-export function fold(text: string): string {
+/** 全角と半角、大文字と小文字、ひらがなとカタカナ、異体字（髙と高など）の違いを無くす。人が「同じ字」と思う範囲 */
+export function sameLetters(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
-    .replace(VARIANT, (c) => variants.get(c)!)
-    .replace(/([\d)])[ \-‐-―−()]+(?=\d)/g, '$1')
-    .replace(/([ぁ-んa-z])[ー\-‐-―−・]+/g, '$1');
+    .replace(VARIANT, (c) => variants.get(c)!);
+}
+/** 番号の区切りと、長音・ハイフン。どれも、先頭の 1 字だけを残す */
+export const SEPARATORS = [/([\d)])[ \-‐-―−()]+(?=\d)/g, /([ぁ-んa-z])[ー\-‐-―−・]+/g] as const;
+/** sameLetters に加えて、長音やハイフンの有無、番号の区切りの違いを無くす。行の数は変わらない */
+export function fold(text: string): string {
+  return SEPARATORS.reduce((t, re) => t.replace(re, '$1'), sameLetters(text));
 }
 
 /** 空白（全角も）で区切った語。 */
@@ -41,13 +42,13 @@ const isKanji = (c: string | undefined): boolean => !!c && /[々一-鿿豈-﫿]/
 const isKana = (c: string | undefined): boolean => !!c && c >= 'ぁ' && c <= 'ん';
 const KANA_ONLY = /^[ぁ-ん]+$/;
 /** 数字や記号だけの語は、1 文字違えば別の物なので、そのままの一致だけにする */
-const EXACT_ONLY = /^[\d\p{P}\p{S}]+$/u;
+export const EXACT_ONLY = /^[\d\p{P}\p{S}]+$/u;
 
 // ---- 語と、その当て方 ----
 
-type Find = (text: string) => Range | null;
+export type Find = (text: string) => Range | null;
 
-interface Term {
+export interface Term {
   word: string;
   /** そのまま。揺れを同じと見なす物も含む。前にある物ほど確か */
   sure: Find[];
@@ -55,7 +56,7 @@ interface Term {
   rough: Find[] | null;
 }
 
-const literal = (word: string): Find => (text) => {
+export const literal = (word: string): Find => (text) => {
   const at = text.indexOf(word);
   return at < 0 ? null : [at, at + word.length];
 };
@@ -79,7 +80,7 @@ function okurigana(word: string): RegExp | null {
   return new RegExp(out, 'u');
 }
 
-function toTerm(word: string): Term {
+export function toTerm(word: string): Term {
   const sure = [literal(word)];
   const okuri = okurigana(word);
   if (okuri) sure.push(byRegExp(okuri));
@@ -90,7 +91,7 @@ function toTerm(word: string): Term {
   return { word, sure, rough: null };
 }
 
-function roughOf(t: Term): Find[] {
+export function roughOf(t: Term): Find[] {
   if (t.rough) return t.rough;
   const out: Find[] = [];
   if (KANA_ONLY.test(t.word) && t.word.length >= 2) {
@@ -122,7 +123,7 @@ const split = (text: string): string[] =>
   segmenter ? [...segmenter.segment(text)].map((x) => x.segment) : (text.match(/[々一-鿿]+[ぁ-ん]{0,2}|[ぁ-ん]+|[a-z]+|\d+|[^\s]/gu) ?? []);
 
 /** 空白の無い長い語や文から、手掛かりになる語だけを取り出す */
-function clues(word: string): string[] {
+export function clues(word: string): string[] {
   const parts = split(word);
   const out: string[] = [];
   for (const [i, x] of parts.entries()) {
@@ -139,7 +140,7 @@ function clues(word: string): string[] {
   }
   return [...new Set(out)].filter((x) => x !== word);
 }
-const STEM = /^([々一-鿿]+)[ぁ-ん]+$/u;
+export const STEM = /^([々一-鿿]+)[ぁ-ん]+$/u;
 
 // ---- 索引 ----
 
@@ -423,13 +424,16 @@ function matchRough(d: Doc, t: Term): Match | null {
     for (const [abbr] of d.name.matchAll(/[a-z]{3,4}/g)) if (abbr[0] === word[0] && near(abbr, word, 1) >= 0) return { score: 0.3, fuzzy: true, at: -1 };
     return null;
   }
-  const typos = word.length > 31 ? 0 : word.length >= 9 ? 2 : word.length >= 4 ? 1 : 0;
+  const typos = typosFor(word);
   if (!typos) return null;
   if (near(d.name, word, typos) >= 0) return { score: 0.35, fuzzy: true, at: -1 };
   if (near(d.pathFolded, word, typos) >= 0) return { score: 0.25, fuzzy: true, at: -1 };
   const at = near(d.body, word, typos);
   return at < 0 ? null : { score: 0.2, fuzzy: true, at };
 }
+
+/** 許す打ち間違いの数。短い語は、1 文字違えば別の語になる */
+export const typosFor = (word: string): number => (word.length > 31 ? 0 : word.length >= 9 ? 2 : word.length >= 4 ? 1 : 0);
 
 /** 文字が順番どおりに、飛び飛びで並んでいるか（例: 銀座 → 銀行口座）。戻り値は詰まり具合で、離れすぎなら 0 */
 function loose(text: string, term: string): number {
@@ -446,7 +450,7 @@ function loose(text: string, term: string): number {
 }
 
 /** 打ち間違い（抜け・余分・違う字・隣との入れ替わり）が typos 個までの場所。無ければ -1 */
-function near(text: string, term: string, typos: number): number {
+export function near(text: string, term: string, typos: number): number {
   const n = term.length;
   // typos+1 個に分ければ、どれか 1 つはそのまま含まれる。そこだけを詳しく比べる
   for (let i = 0; i <= typos; i++) {
@@ -513,18 +517,18 @@ function marker(terms: Term[]): (text: string) => Range[] {
   };
 }
 const nearFind = (word: string): Find => (text) => {
-  if (EXACT_ONLY.test(word) || word.length < 4 || word.length > 31) return null;
-  const at = near(text, word, word.length >= 9 ? 2 : 1);
+  if (EXACT_ONLY.test(word) || !typosFor(word)) return null;
+  const at = near(text, word, typosFor(word));
   return at < 0 ? null : [at, Math.min(text.length, at + word.length)];
 };
 
 /** 整えた文での位置を、元の文での位置に直す */
-function unfold(text: string, at: number): number {
+export function unfold(text: string, at: number, by = fold): number {
   let lo = 0;
   let hi = text.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (fold(text.slice(0, mid)).length <= at) lo = mid;
+    if (by(text.slice(0, mid)).length <= at) lo = mid;
     else hi = mid - 1;
   }
   return lo;
@@ -562,7 +566,7 @@ function excerpt(doc: Doc, at: number): string {
 const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
 
 /** それぞれの行が、```secret の中かどうか */
-function secretLines(lines: string[]): boolean[] {
+export function secretLines(lines: string[]): boolean[] {
   let fence: string | null = null;
   let secret = false;
   return lines.map((line) => {
