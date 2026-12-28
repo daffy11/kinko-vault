@@ -27,7 +27,7 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 const url = `http://localhost:${server.address().port}/`;
 let failed = 0;
 
-for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit']) {
+async function run(name) {
   const browser = await pw[name].launch();
   const page = await browser.newPage();
   const problems = [];
@@ -63,7 +63,7 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
         close();
         press();
         await wait();
-        if (app.leaves.length !== 1 || !app.leaves[0].view.contentEl.querySelector('.kinko-auth-card')) throw new Error(`${label} で開かない`);
+        if (app.leaves.length !== 1 || !app.leaves[0].view.contentEl.querySelector('.kinko-auth-box')) throw new Error(`${label} で開かない`);
         press();
         await wait();
         if (app.leaves.length !== 1) throw new Error(`${label} を 2 度押すと、2 つ開く`);
@@ -157,7 +157,7 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
       if (calls.join('|') !== want) throw new Error(calls.join('|'));
       if (/PLAIN/.test(document.documentElement.outerHTML)) throw new Error('DOM に平文が残った');
     }));
-  await step('保存できない時は、ロックを中止して知らせる', () =>
+  await step('手でロックする時に保存できなければ、中止して知らせる。自動の時は、退避して必ずロックする', () =>
     page.evaluate(async () => {
       await plugin.service.unlock('correct horse battery staple');
       const ui = app.leaves[0].view.ui;
@@ -167,7 +167,29 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
       };
       const ok = await plugin.lock();
       ui.flush = flush;
-      if (ok || plugin.service.phase() !== 'unlocked' || !notices.at(-1)?.includes('中止')) throw new Error('中止していない');
+      if (ok || plugin.service.phase() !== 'unlocked' || !notices.at(-1)?.includes('ロックしていません')) throw new Error('中止していない');
+
+      // 書きかけのまま、金庫のフォルダーへ書けなくなった
+      const until = async (f) => {
+        for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 30));
+        if (!f()) throw new Error('待っても変わらない: ' + f);
+      };
+      ui.open(id);
+      await until(() => document.querySelector('.kinko-prose'));
+      ui.commands()['toggle-mode']();
+      await until(() => document.querySelector('.cm-content'));
+      document.querySelector('.cm-content').focus();
+      document.execCommand('insertText', false, 'PLAIN 書きかけ ');
+      await until(() => document.querySelector('.kinko-save').dataset.status === 'dirty');
+      app.adapter.failWrites = true;
+      if (!(await plugin.lock(true)) || plugin.service.phase() !== 'locked') throw new Error('自動ロックが止まった');
+      app.adapter.failWrites = false;
+      if (/PLAIN/.test([...app.store].join() + document.documentElement.outerHTML)) throw new Error('退避に平文が残った');
+      if (!JSON.stringify([...app.store]).includes('drafts')) throw new Error('退避していない');
+      await plugin.service.unlock('correct horse battery staple');
+      await until(() => notices.some((n) => n.includes('前回保存できなかった書きかけを 1 件')));
+      if ((await plugin.service.readText(id)) !== 'PLAIN 書きかけ PLAINBODY') throw new Error(await plugin.service.readText(id));
+      await plugin.service.write(id, plugin.service.item(id).revId, new TextEncoder().encode('PLAINBODY'));
     }));
   await step('同期で届いたファイルを、操作なしで一覧に出す', () =>
     page.evaluate(async () => {
@@ -193,12 +215,14 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
     const editor = page.locator('.cm-content');
     const shown = (text) => page.waitForFunction((t) => document.querySelector('.cm-content')?.textContent.includes(t), text, { timeout: 5000 });
     await page.evaluate(() => app.leaves[0].view.ui.open(id));
+    await page.waitForSelector('.kinko-prose');
+    await page.evaluate(() => app.leaves[0].view.scope.keys.get('Mod+e')());
     await shown('PLAINBODY');
     await editor.click();
     await page.keyboard.press('Control+End');
     await page.keyboard.insertText(' 編集1');
     await page.keyboard.press('Control+s');
-    await page.waitForFunction(() => document.querySelector('.kinko-save-status')?.dataset.status === 'saved');
+    await page.waitForFunction(() => document.querySelector('.kinko-save')?.dataset.status === 'saved');
     const put = (from, text) =>
       page.evaluate(async ([f, t]) => {
         globalThis.older = plugin.service.item(id).revId;
@@ -215,10 +239,10 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
     await editor.click();
     await page.keyboard.press('Control+End');
     await page.keyboard.insertText(' 編集2');
-    await page.click('.kinko-btn-lock');
+    await page.click('.kinko-list-top [aria-label="ロック"]');
     await page.waitForFunction(() => plugin.service.phase() === 'locked');
     assert.ok(!/PLAIN/.test(await page.content()), 'DOM に平文が残った');
-    await page.fill('#kinko-unlock-pw', 'correct horse battery staple');
+    await page.fill('.kinko-pw-input', 'correct horse battery staple');
     await page.click('button[type=submit]');
     await page.waitForFunction(() => plugin.service.phase() === 'unlocked');
     const heads = await page.evaluate(() => Promise.all(plugin.service.revisions(id).filter((r) => r.head).map((r) => plugin.service.readText(id, r.revId))));
@@ -238,20 +262,29 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
     const before = await page.evaluate(() => app.adapter.files.size);
     const rows = async (q) => {
       await page.fill('.kinko-search-input', q);
-      await page.waitForTimeout(350);
-      return page.locator('.kinko-tree-row').evaluateAll((all) => all.map((r) => r.querySelector('.kinko-tree-textcol').innerText.split('\n').join('|')));
+      await page.waitForTimeout(500);
+      return page.locator('.kinko-hit').evaluateAll((all) => all.map((r) => ['.kinko-name', '.kinko-hit-meta', '.kinko-hit-text'].map((c) => r.querySelector(c)?.textContent.split(' ・ ')[0]).join('|')));
     };
-    assert.deepEqual(await rows('ｋｅｎｓａｋｕ　plainname'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
-    assert.deepEqual(await rows('kensauk'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
-    assert.equal(await page.textContent('.kinko-search-divider'), '近い候補');
-    assert.deepEqual(await rows('kensaku 無い語'), []);
-    assert.deepEqual(await rows('kensaku'), ['メモ.md|PLAINNAME|KENSAKU の本文']);
+    assert.deepEqual(await rows('ｋｅｎｓａｋｕ　plainname'), ['メモ|PLAINNAME|KENSAKU の本文']);
+    assert.deepEqual(await rows('kensauk'), ['メモ|PLAINNAME|KENSAKU の本文']);
+    assert.match(await page.textContent('.kinko-status'), /そのままの一致なし・近い候補 1 件/);
+    assert.deepEqual(await rows('zzqqxxjj'), []);
+    assert.deepEqual(await rows('kensaku'), ['メモ|PLAINNAME|KENSAKU の本文']);
     assert.equal(await page.evaluate(() => app.adapter.files.size), before, '検索でファイルが増えた');
     assert.equal(await plain(), false, '平文がディスクか保存領域に残った');
     const index = await page.evaluateHandle(() => plugin.service.s.index);
     assert.ok(await index.evaluate((x) => x.docs.size > 0));
-    await page.click('.kinko-btn-lock');
+    // 操作のメニューを開いたまま、ヘッダーのボタンでロックする。項目名の出る物は、どれも残らない
+    await page.click('.kinko-hit .kinko-row-more');
+    assert.deepEqual(await page.evaluate(() => [menus.length, menus[0].native]), [1, false]);
+    await page.evaluate(() => {
+      document.body.classList.add('show-view-header');
+      app.leaves[0].view.mount();
+    });
+    assert.equal(await page.isVisible('.kinko-list-top [aria-label="ロック"]'), false, 'ロックのボタンが 2 つある');
+    await page.click('.view-action[aria-label="金庫をロック"]');
     await page.waitForFunction(() => plugin.service.phase() === 'locked');
+    assert.deepEqual(await page.evaluate(() => [menus.length, document.querySelectorAll('.view-action').length]), [0, 0], 'メニューかボタンが残った');
     assert.equal(await index.evaluate((x) => x.docs.size), 0, 'ロックしても索引が残った');
     const left = /.{0,60}(PLAIN|[Kk][Ee][Nn][Ss][Aa][Uu]?[Kk][Uu]).{0,60}/.exec(await page.content());
     assert.equal(left?.[0], undefined, 'DOM に平文が残った');
@@ -261,6 +294,7 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
   await step('終了すると、鍵と画面を捨てる', () =>
     page.evaluate(async () => {
       plugin.onunload();
+      await new Promise((r) => setTimeout(r, 200));
       if (plugin.service.phase() !== 'locked') throw new Error('開いたまま');
       if (/PLAIN/.test(document.documentElement.outerHTML)) throw new Error('DOM に平文が残った');
     }));
@@ -270,6 +304,7 @@ for (const name of process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit'])
   });
   await browser.close();
 }
+await Promise.all((process.argv[2] ? [process.argv[2]] : ['chromium', 'webkit']).map(run));
 server.close();
 console.log(failed ? `失敗 ${failed}` : '全部合格');
 process.exit(failed ? 1 : 0);

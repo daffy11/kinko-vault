@@ -1,10 +1,14 @@
 import MarkdownIt from 'markdown-it';
-import type { Id, KinkoHost, KinkoService } from '../core/api.ts';
+import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
+import { tagAt } from '../core/search.ts';
 import {
   clearEl,
-  createBlobTracker,
+  displayName,
   el,
+  formatBytes,
   getErrorMessage,
+  icon,
+  iconButton,
   isAllowedExternalUrl,
   isAudioMime,
   isExternalLikeHref,
@@ -12,6 +16,7 @@ import {
   isVideoMime,
   resolveVaultItemByName,
   safeDecodeURIComponent,
+  setIconButton,
 } from './types.ts';
 
 export interface PreviewHandle {
@@ -25,24 +30,29 @@ interface ImageSlotSpec {
   fromWiki: boolean;
 }
 
-interface SecretRowState {
-  value: string;
-  revealed: boolean;
-  timerId: number | null;
+export interface PreviewCallbacks {
+  openItem(id: Id): void;
+  openTag(tag: string): void;
+  /** チェックリストの印を押した。line は本文の行番号（0 から） */
+  toggleTask(line: number): void;
 }
 
 export function mountMarkdownPreview(
   container: HTMLElement,
   service: KinkoService,
   host: KinkoHost,
-  onOpenItem: (id: Id) => void,
+  on: PreviewCallbacks,
   getGeneration: () => number,
 ): PreviewHandle {
   let destroyed = false;
   const startGen = getGeneration();
   let renderSeq = 0;
-  const blobs = createBlobTracker();
-  const secretStates: SecretRowState[] = [];
+  /** 秘密の値・Blob URL・時計の後始末 */
+  let cleanups: (() => void)[] = [];
+  const cleanUp = (): void => {
+    for (const f of cleanups) f();
+    cleanups = [];
+  };
 
   function isStale(seq?: number): boolean {
     if (destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked') {
@@ -52,18 +62,6 @@ export function mountMarkdownPreview(
       return true;
     }
     return false;
-  }
-
-  function clearSecrets(): void {
-    for (const st of secretStates) {
-      if (st.timerId !== null) {
-        window.clearInterval(st.timerId);
-        st.timerId = null;
-      }
-      st.value = '';
-      st.revealed = false;
-    }
-    secretStates.length = 0;
   }
 
   function createMarkdownEngine(slots: ImageSlotSpec[]) {
@@ -121,6 +119,54 @@ export function mountMarkdownPreview(
       return true;
     });
 
+    // #タグ
+    md.inline.ruler.before('emphasis', 'kinko_tag', (state, silent) => {
+      const name = state.src[state.pos] === '#' ? tagAt(state.src, state.pos) : null;
+      if (!name) return false;
+      if (!silent) state.push('kinko_tag', '', 0).content = name;
+      state.pos += 1 + name.length;
+      return true;
+    });
+    md.renderer.rules['kinko_tag'] = (tokens, idx) => {
+      const name = md.utils.escapeHtml(tokens[idx]!.content);
+      return `<button type="button" class="kinko-tag clickable-icon" data-kinko-tag="${name}">#${name}</button>`;
+    };
+    // ==強調==
+    md.inline.ruler.before('emphasis', 'kinko_mark', (state, silent) => {
+      const m = /^==(?=\S)([^\n]*?\S)==/.exec(state.src.slice(state.pos, state.posMax));
+      if (!m) return false;
+      if (!silent) {
+        state.push('mark_open', 'mark', 1);
+        const { pos, posMax } = state;
+        state.pos = pos + 2;
+        state.posMax = pos + 2 + m[1]!.length;
+        state.md.inline.tokenize(state);
+        state.pos = pos;
+        state.posMax = posMax;
+        state.push('mark_close', 'mark', -1);
+      }
+      state.pos += m[0].length;
+      return true;
+    });
+    // - [ ] チェックリスト
+    md.core.ruler.after('inline', 'kinko_task', (state) => {
+      state.tokens.forEach((token, i) => {
+        const item = state.tokens[i - 2];
+        const first = token.children?.[0];
+        const m = /^\[([ xX])\]\s/.exec(token.content);
+        if (token.type !== 'inline' || item?.type !== 'list_item_open' || !m || first?.type !== 'text') return;
+        first.content = first.content.slice(m[0].length);
+        item.attrJoin('class', 'kinko-task');
+        const box = new state.Token('kinko_task', '', 0);
+        box.meta = { line: item.map?.[0] ?? -1, done: m[1] !== ' ' };
+        token.children!.unshift(box);
+      });
+    });
+    md.renderer.rules['kinko_task'] = (tokens, idx) => {
+      const { line, done } = tokens[idx]!.meta as { line: number; done: boolean };
+      return `<input type="checkbox" class="task-list-item-checkbox kinko-check" data-kinko-line="${line}"${done ? ' checked' : ''}>`;
+    };
+
     // 画像タグはネットワークへ一切出ないプレースホルダへ置換し、DOM 側で安全に差し替える
     md.renderer.rules['kinko_embed'] = (tokens, idx) => {
       const tok = tokens[idx];
@@ -145,14 +191,13 @@ export function mountMarkdownPreview(
     renderSeq++;
     const currentSeq = renderSeq;
 
-    blobs.releaseAll();
-    clearSecrets();
+    cleanUp();
     clearEl(container);
 
     const slots: ImageSlotSpec[] = [];
     const md = createMarkdownEngine(slots);
 
-    const prose = el('div', 'kinko-md-body');
+    const prose = el('div', 'kinko-prose markdown-rendered');
     // markdown-it (html: false) の出力だけを innerHTML へ入れる
     prose.innerHTML = md.render(markdownText);
 
@@ -163,7 +208,7 @@ export function mountMarkdownPreview(
       const preEl = codeEl?.parentElement;
       if (!codeEl || !preEl) continue;
       const rawText = codeEl.textContent ?? '';
-      const card = buildSecretCard(rawText, host, secretStates, () => isStale(currentSeq));
+      const card = buildSecretCard(rawText, host, cleanups, () => isStale(currentSeq));
       preEl.replaceWith(card);
     }
 
@@ -175,15 +220,14 @@ export function mountMarkdownPreview(
       const idx = Number(slotEl.dataset.kinkoSlot ?? '-1');
       const spec = slots[idx];
       if (!spec) continue;
-      hydrateEmbedSlot(slotEl, spec, service, host, blobs, onOpenItem, () => isStale(currentSeq));
+      hydrateEmbedSlot(slotEl, spec, service, host, cleanups, on.openItem);
     }
 
     // 3. リンクを検証し、金庫内リンク（[[名前]]・[名前](メモ.md)）と許可済み外部リンク (http/https/mailto) だけ有効化する
     const links = prose.querySelectorAll<HTMLAnchorElement>('a');
-    const vaultItems = service.items();
     const bindVaultLink = (a: HTMLAnchorElement, rawTarget: string) => {
       const targetName = safeDecodeURIComponent(rawTarget);
-      const target = resolveVaultItemByName(vaultItems, targetName);
+      const target = resolveVaultItemByName(service.items(), targetName);
       a.removeAttribute('href');
       a.tabIndex = 0;
       a.setAttribute('role', 'button');
@@ -192,7 +236,7 @@ export function mountMarkdownPreview(
         const openTarget = (e: Event) => {
           e.preventDefault();
           if (!isStale(currentSeq)) {
-            onOpenItem(target.id);
+            on.openItem(target.id);
           }
         };
         a.addEventListener('click', openTarget);
@@ -243,6 +287,9 @@ export function mountMarkdownPreview(
       }
     }
 
+    for (const b of prose.querySelectorAll<HTMLElement>('[data-kinko-tag]')) b.addEventListener('click', () => on.openTag(b.dataset.kinkoTag!));
+    for (const c of prose.querySelectorAll<HTMLInputElement>('[data-kinko-line]')) c.addEventListener('change', () => on.toggleTask(Number(c.dataset.kinkoLine)));
+
     container.append(prose);
   }
 
@@ -251,8 +298,7 @@ export function mountMarkdownPreview(
     destroy() {
       destroyed = true;
       renderSeq++;
-      blobs.releaseAll();
-      clearSecrets();
+      cleanUp();
       clearEl(container);
     },
   };
@@ -263,203 +309,157 @@ function hydrateEmbedSlot(
   spec: ImageSlotSpec,
   service: KinkoService,
   host: KinkoHost,
-  blobs: ReturnType<typeof createBlobTracker>,
+  cleanups: (() => void)[],
   onOpenItem: (id: Id) => void,
-  isStale: () => boolean,
 ): void {
   const src = spec.rawSrc.trim();
   const decodedSrc = safeDecodeURIComponent(src);
   if (!spec.fromWiki && (isExternalLikeHref(src) || isExternalLikeHref(decodedSrc))) {
-    const blocked = el('div', 'kinko-ext-img-blocked');
-    const ico = el('span', 'kinko-ico');
-    host.setIcon(ico, 'shield-off');
-    const txt = el('span', 'kinko-ext-img-text', `外部画像（読み込みません）: ${src}`);
-    blocked.append(ico, txt);
+    const blocked = el('div', 'kinko-embed-note');
+    blocked.append(icon(host, 'shield-off'), el('span', '', `外部の画像は読み込みません: ${src}`));
     slotEl.replaceWith(blocked);
     return;
   }
-
   const target = resolveVaultItemByName(service.items(), decodedSrc);
   if (!target) {
-    const missing = el(
-      'div',
-      'kinko-embed-missing',
-      `金庫内に見つかりません: ${spec.alt || decodedSrc}`,
-    );
-    slotEl.replaceWith(missing);
+    slotEl.replaceWith(el('div', 'kinko-embed-note', `金庫の中に見つかりません: ${spec.alt || decodedSrc}`));
     return;
   }
-
-  const wrapper = el('div', 'kinko-embed-box');
-  const loading = el('span', 'kinko-embed-loading', `${target.name} を読み込み中…`);
-  wrapper.append(loading);
-  slotEl.replaceWith(wrapper);
-
-  if (isImageMime(target.mime, target.name)) {
-    void service.blobUrl(target.id).then(
-      (handle) => {
-        if (isStale()) {
-          handle.release();
-          return;
-        }
-        blobs.track(handle);
-        clearEl(wrapper);
-        const img = el('img', 'kinko-embed-img');
-        img.src = handle.url;
-        img.alt = spec.alt || target.name;
-        img.addEventListener('click', () => onOpenItem(target.id));
-        const cap = el('div', 'kinko-embed-caption', target.name);
-        wrapper.append(img, cap);
-      },
-      (err) => {
-        if (isStale()) return;
-        clearEl(wrapper);
-        wrapper.append(
-          el('div', 'kinko-embed-missing', `${target.name}: ${getErrorMessage(err, '読み込めませんでした')}`),
-        );
-      },
-    );
-    return;
-  }
-
-  if (isAudioMime(target.mime, target.name) || isVideoMime(target.mime, target.name)) {
-    void service.blobUrl(target.id).then(
-      (handle) => {
-        if (isStale()) {
-          handle.release();
-          return;
-        }
-        blobs.track(handle);
-        clearEl(wrapper);
-        const isVideo = isVideoMime(target.mime, target.name);
-        const mediaEl = el(isVideo ? 'video' : 'audio', 'kinko-embed-media');
-        mediaEl.controls = true;
-        mediaEl.src = handle.url;
-        const cap = el('div', 'kinko-embed-caption', target.name);
-        wrapper.append(mediaEl, cap);
-      },
-      (err) => {
-        if (isStale()) return;
-        clearEl(wrapper);
-        wrapper.append(
-          el('div', 'kinko-embed-missing', `${target.name}: ${getErrorMessage(err, '読み込めませんでした')}`),
-        );
-      },
-    );
-    return;
-  }
-
-  // 画像・メディア以外の埋め込みは金庫内項目を開くカードとして表示
-  clearEl(wrapper);
-  const openBtn = el('button', 'kinko-btn kinko-btn-sm', `${target.name} を開く`);
-  openBtn.type = 'button';
-  openBtn.addEventListener('click', () => onOpenItem(target.id));
-  wrapper.append(openBtn);
+  const box = el('div', 'kinko-embed');
+  slotEl.replaceWith(box);
+  cleanups.push(renderEmbed(box, target, spec.alt, service, host, onOpenItem));
 }
 
-function buildSecretCard(
-  rawText: string,
-  host: KinkoHost,
-  registry: SecretRowState[],
-  isStale: () => boolean,
-): HTMLElement {
-  const card = el('div', 'kinko-secret-card');
+/** 金庫の中の項目を、本文の中に出す。戻り値は後始末 */
+export function renderEmbed(box: HTMLElement, target: ItemInfo, alt: string, service: KinkoService, host: KinkoHost, onOpenItem: (id: Id) => void): () => void {
+  let gone = false;
+  let release: (() => void) | null = null;
+  const card = (note: string): void => {
+    const btn = el('button', 'kinko-embed-card clickable-icon');
+    btn.type = 'button';
+    const texts = el('span', 'kinko-embed-texts');
+    texts.append(el('span', 'kinko-name', displayName(target)), el('span', 'kinko-hit-meta', note));
+    btn.append(icon(host, target.kind === 'folder' ? 'folder' : 'file'), texts);
+    btn.addEventListener('click', () => onOpenItem(target.id));
+    box.replaceChildren(btn);
+  };
+  const image = isImageMime(target.mime, target.name);
+  const video = isVideoMime(target.mime, target.name);
+  if (!image && !video && !isAudioMime(target.mime, target.name)) card(formatBytes(target.size));
+  else {
+    box.append(el('span', 'kinko-hit-meta', '読み込んでいます…'));
+    service.blobUrl(target.id).then(
+      (handle) => {
+        if (gone) return handle.release();
+        release = handle.release;
+        if (image) {
+          const img = el('img', 'kinko-embed-img');
+          img.src = handle.url;
+          img.alt = alt || target.name;
+          img.addEventListener('click', () => onOpenItem(target.id));
+          box.replaceChildren(img);
+        } else {
+          const media = el(video ? 'video' : 'audio', 'kinko-embed-media');
+          media.controls = true;
+          media.src = handle.url;
+          box.replaceChildren(media);
+        }
+      },
+      (e: unknown) => !gone && card(getErrorMessage(e, '読み込めませんでした。')),
+    );
+  }
+  return () => {
+    gone = true;
+    release?.();
+    clearEl(box);
+  };
+}
+
+const HIDDEN = '••••••••••';
+const IDLE = '値は、押すまで隠しています';
+
+/** ```secret の中身。1 行が「項目名: 値」。状態は上の決まった欄にだけ出し、押しても行がずれない */
+function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() => void)[], isStale: () => boolean): HTMLElement {
+  const card = el('div', 'kinko-secret');
   const head = el('div', 'kinko-secret-head');
-  const ico = el('span', 'kinko-ico');
-  host.setIcon(ico, 'key-round');
-  const title = el('span', 'kinko-secret-title', '秘匿情報');
-  head.append(ico, title);
+  const title = el('span', 'kinko-secret-title');
+  title.append(icon(host, 'key-round'), '秘密の値');
+  const status = el('span', 'kinko-secret-status', IDLE);
+  status.setAttribute('role', 'status');
+  head.append(title, status);
   card.append(head);
 
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+  let clock: number | null = null;
+  let done: HTMLButtonElement | null = null;
+  let turn = 0;
+  const say = (text: string, copied = false): void => {
+    status.textContent = text;
+    status.classList.toggle('kinko-is-ok', copied);
+  };
+  const paint = (btn: HTMLButtonElement, copied: boolean): void => {
+    btn.classList.toggle('kinko-is-done', copied);
+    btn.replaceChildren(icon(host, copied ? 'check' : 'copy'), copied ? '済' : 'コピー');
+  };
+  const reset = (): void => {
+    if (clock !== null) window.clearInterval(clock);
+    clock = null;
+    if (done) paint(done, false);
+    done = null;
+  };
 
-  if (lines.length === 0) {
-    card.append(el('div', 'kinko-secret-empty', '値がありません。'));
-    return card;
-  }
-
-  const list = el('div', 'kinko-secret-list');
+  const lines = rawText.split(/\r?\n/).flatMap((l) => (l.trim() ? [l.trim()] : []));
+  if (!lines.length) card.append(el('div', 'kinko-secret-row', '「項目名: 値」の形で書くと、ここに並びます。'));
   for (const line of lines) {
-    const colonIdx = line.search(/[:：]/);
-    const key = colonIdx > 0 ? line.slice(0, colonIdx).trim() : '秘密値';
-    const val = colonIdx > 0 ? line.slice(colonIdx + 1).trim() : line;
-
-    const state: SecretRowState = { value: val, revealed: false, timerId: null };
-    registry.push(state);
-
+    const colon = line.search(/[:：]/);
+    let value = colon > 0 ? line.slice(colon + 1).trim() : line;
     const row = el('div', 'kinko-secret-row');
-    const keyEl = el('span', 'kinko-secret-key', key);
-    const valEl = el('code', 'kinko-secret-val', '••••••••');
-    const statusEl = el('span', 'kinko-secret-countdown', '');
-
-    const btnGroup = el('div', 'kinko-secret-actions');
-    const showBtn = el('button', 'kinko-btn kinko-btn-sm', '表示');
-    showBtn.type = 'button';
-    showBtn.setAttribute('aria-pressed', 'false');
-
-    const copyBtn = el('button', 'kinko-btn kinko-btn-sm kinko-btn-primary', 'コピー');
-    copyBtn.type = 'button';
-
-    showBtn.addEventListener('click', () => {
-      if (isStale()) return;
-      state.revealed = !state.revealed;
-      valEl.textContent = state.revealed ? state.value : '••••••••';
-      showBtn.textContent = state.revealed ? '隠す' : '表示';
-      showBtn.setAttribute('aria-pressed', String(state.revealed));
-      valEl.classList.toggle('kinko-is-revealed', state.revealed);
+    const info = el('div', 'kinko-secret-info');
+    const key = colon > 0 ? line.slice(0, colon).trim() : '値';
+    const val = el('code', 'kinko-secret-val', HIDDEN);
+    info.append(el('span', 'kinko-secret-key', key), val);
+    const eye = iconButton(host, 'eye', `${key} を表示`, () => {
+      const show = val.textContent === HIDDEN;
+      val.textContent = show ? value : HIDDEN;
+      val.classList.toggle('kinko-is-shown', show);
+      eye.setAttribute('aria-pressed', String(show));
+      setIconButton(host, eye, show ? 'eye-off' : 'eye', `${key} を${show ? '隠す' : '表示'}`);
     });
-
-    copyBtn.addEventListener('click', async () => {
-      if (isStale()) return;
+    eye.classList.add('kinko-secret-eye');
+    const copy = el('button', 'kinko-secret-copy mod-cta');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', `${key} をコピー`);
+    paint(copy, false);
+    copy.addEventListener('click', async () => {
+      const mine = ++turn;
       try {
-        const secs = await host.copySecret(state.value);
-        if (isStale()) return;
-        if (state.timerId !== null) {
-          window.clearInterval(state.timerId);
-          state.timerId = null;
-        }
-        if (secs > 0) {
-          let remaining = secs;
-          statusEl.textContent = `コピー済み（あと ${remaining} 秒で消去）`;
-          state.timerId = window.setInterval(() => {
-            if (isStale()) {
-              if (state.timerId !== null) {
-                window.clearInterval(state.timerId);
-                state.timerId = null;
-              }
-              return;
-            }
-            remaining--;
-            if (remaining <= 0) {
-              if (state.timerId !== null) {
-                window.clearInterval(state.timerId);
-                state.timerId = null;
-              }
-              statusEl.textContent = 'クリップボードを消去しました';
-            } else {
-              statusEl.textContent = `コピー済み（あと ${remaining} 秒で消去）`;
-            }
-          }, 1000);
-        } else {
-          statusEl.textContent =
-            'コピーしました。自動では消えません。使い終わったら別の文字をコピーしてください';
-        }
-      } catch (err) {
-        if (isStale()) return;
-        host.notice(getErrorMessage(err, 'コピーに失敗しました。'));
+        const { seconds, end } = await host.copySecret(value);
+        if (isStale() || mine !== turn) return;
+        reset();
+        done = copy;
+        paint(copy, true);
+        if (!seconds) return say('コピー済み（自動では消えません）', true);
+        let rest = seconds;
+        const tick = (): void => say(`コピー済み（あと ${Math.max(0, rest--)} 秒で消去）`, true);
+        tick();
+        clock = window.setInterval(tick, 1000);
+        const result = await end;
+        if (isStale() || mine !== turn) return;
+        reset();
+        say({ cleared: 'クリップボードから消しました', changed: IDLE, failed: '消せませんでした。別の文字をコピーしてください' }[result]);
+      } catch (e) {
+        if (!isStale()) host.notice(getErrorMessage(e, 'コピーできませんでした。'));
       }
     });
-
-    btnGroup.append(showBtn, copyBtn);
-    const valWrap = el('div', 'kinko-secret-valwrap');
-    valWrap.append(valEl, statusEl);
-    row.append(keyEl, valWrap, btnGroup);
-    list.append(row);
+    row.append(info, eye, copy);
+    card.append(row);
+    cleanups.push(() => {
+      value = '';
+      val.textContent = '';
+    });
   }
-
-  card.append(list);
+  cleanups.push(() => {
+    turn++;
+    reset();
+  });
   return card;
 }

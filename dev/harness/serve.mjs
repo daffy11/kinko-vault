@@ -56,6 +56,7 @@ export async function startHarnessServer(port = Number(process.env.PORT || 4173)
     ['/index.html', path.join(__dirname, 'index.html')],
     ['/phone.html', path.join(__dirname, 'phone.html')],
     ['/theme.css', path.join(__dirname, 'theme.css')],
+    ['/menu.css', path.join(__dirname, 'menu.css')],
     ['/obsidian-frame.css', path.join(__dirname, 'obsidian-frame.css')],
     ['/harness.js', BUNDLE_PATH],
     ['/styles.css', path.join(ROOT, 'styles.css')],

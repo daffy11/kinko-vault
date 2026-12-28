@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { sha256Hex } from '../src/core/crypto.ts';
+import { encodeText, sha256Hex } from '../src/core/crypto.ts';
 import { sodiumKdf } from '../src/core/kdf.ts';
 import { createKinkoService } from '../src/core/service.ts';
 import { MemoryLocalState, MemoryStorage } from '../src/core/storage.ts';
@@ -40,6 +40,29 @@ test('独立した復旧 CLI が、テストベクタの全内容を復旧する
     assert.equal(run.status, 0, run.stdout + run.stderr);
     const got = [...loadDir(join(out, 'r')).values()].map((b) => createHash('sha256').update(b).digest('hex')).sort();
     assert.deepEqual(got, expected.items.flatMap((i) => i.heads.map((h) => h.sha256)).sort());
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('今の実装が書いた金庫は、鍵ファイルが壊れ、フォルダーの名前が変わっても、独立した復旧 CLI で読める', async () => {
+  const storage = new MemoryStorage();
+  const svc = await createKinkoService({ storage, local: new MemoryLocalState(), kdf: sodiumKdf });
+  await svc.create('correct horse battery staple');
+  const dir = await svc.createFolder(null, '書類');
+  await svc.createFile(dir, 'メモ.md', null, encodeText('控えから戻す本文'));
+  const out = mkdtempSync(join(tmpdir(), 'kinko-'));
+  try {
+    for (const [path, raw] of storage.files) {
+      const key = path.startsWith('keys/');
+      const copy = path.endsWith('-copy.enc');
+      const to = join(out, 'v', key ? path.replace('keys/', 'keys (1)/') : `別の名前/${path.split('/').at(-1)}`);
+      mkdirSync(dirname(to), { recursive: true });
+      writeFileSync(to, key && !copy ? raw.subarray(0, 50) : raw);
+    }
+    const run = spawnSync(process.execPath, [join(root, 'tools/kinko-recover.mjs'), join(out, 'v'), '--out', join(out, 'r'), '--password-stdin'], { input: 'correct horse battery staple\n', encoding: 'utf8' });
+    assert.equal(run.status, 1, '壊れたファイルがある事を知らせる' + run.stdout + run.stderr);
+    assert.equal(readFileSync(join(out, 'r/書類/メモ.md'), 'utf8'), '控えから戻す本文');
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

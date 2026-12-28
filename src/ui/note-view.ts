@@ -1,641 +1,425 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { markdown } from '@codemirror/lang-markdown';
+// ノートと文字ファイルの画面。前からあるノートは閲覧で、新しいノートは編集で開く。
+import type { EditorOptions, Id, ItemInfo, KinkoHost, KinkoService, NoteEditor, UiCommand } from '../core/api.ts';
+import { freeName, importFiles, safeName } from './files.ts';
+import { mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
+import { createOwnEditor } from './own-editor.ts';
 import {
-  bracketMatching,
-  defaultHighlightStyle,
-  HighlightStyle,
-  syntaxHighlighting,
-} from '@codemirror/language';
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
-import { EditorSelection, EditorState } from '@codemirror/state';
-import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view';
-import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
-import { mountMarkdownPreview, type PreviewHandle } from './markdown-preview.ts';
-import { clearEl, el, getErrorCode, getErrorMessage, isMarkdownItem } from './types.ts';
+  clearEl,
+  detailBar,
+  displayName,
+  el,
+  getErrorCode,
+  getErrorMessage,
+  icon,
+  iconButton,
+  isAllowedExternalUrl,
+  isMarkdownItem,
+  resolveVaultItemByName,
+  safeDecodeURIComponent,
+  setIconButton,
+  textButton,
+} from './types.ts';
 
-export interface NoteViewCallbacks {
-  onOpenItem(id: Id): void;
-  onOpenMerge(id: Id): void;
-  onOpenHistory(id: Id): void;
-  onExportItem(item: ItemInfo): void;
-  onRenameItem(item: ItemInfo): void;
-  onMoveItem(item: ItemInfo): void;
-  onDeleteItem(item: ItemInfo): void;
+/** まだ 1 度も保存していないノート。名前か本文を書くまで、金庫には作らない */
+export interface NewNote {
+  name: string;
+  parentId: Id | null;
 }
-
+export interface NoteViewCallbacks {
+  back(): void;
+  openItem(id: Id): void;
+  openTag(tag: string): void;
+  openMerge(id: Id): void;
+  itemMenu(item: ItemInfo, at: HTMLElement): void;
+  /** 新しいノートを、初めて保存した */
+  created(id: Id): void;
+  /** ヘッダーにロックのボタンを出せない時だけ渡す */
+  lock: (() => void) | null;
+}
 export interface NoteViewHandle {
-  itemId: Id;
-  flush(): Promise<void>;
+  itemId(): Id | null;
+  edit(): void;
+  flush(orStash?: boolean): Promise<void>;
   onItemsUpdated(): void;
   /** 画面が低くなった時に、書いている行を見える所へ送る */
-  keepCursorVisible(): void;
+  reveal(): void;
+  commands(): Partial<Record<UiCommand, () => void>>;
   destroy(): void;
 }
 
-type SaveStatus = 'loading' | 'saved' | 'dirty' | 'saving' | 'error' | 'unavailable';
-
-const AUTOSAVE_DELAY_MS = 10_000;
+type Status = 'loading' | 'new' | 'saved' | 'dirty' | 'saving' | 'error' | 'waiting';
+const AUTOSAVE_MS = 10_000;
+/** 自動ロックの時に、保存を待つ長さ。過ぎたら、端末に退避してロックする */
+const LOCK_WAIT_MS = 6_000;
+const STATUS: Record<Status, string> = {
+  loading: '読み込んでいます…',
+  new: '書き始めると保存します',
+  saved: '保存済み',
+  dirty: '未保存（押すと保存）',
+  saving: '保存しています…',
+  error: '保存できません（押すと再試行）',
+  waiting: '同期待ち',
+};
 
 export function mountNoteView(
   container: HTMLElement,
-  initialItem: ItemInfo,
+  start: ItemInfo | NewNote,
   service: KinkoService,
   host: KinkoHost,
-  callbacks: NoteViewCallbacks,
+  on: NoteViewCallbacks,
   getGeneration: () => number,
 ): NoteViewHandle {
   clearEl(container);
   let destroyed = false;
   const startGen = getGeneration();
-  const itemId = initialItem.id;
+  let item: ItemInfo | null = 'id' in start ? start : null;
+  const fresh = item ? null : { ...(start as NewNote) };
+  const md = !item || isMarkdownItem(item);
 
-  let currentItem: ItemInfo = initialItem;
-  let baseRevId: Id = initialItem.revId;
-  let usesCrlf = false;
-  let savedText = '';
-  let dirty = false;
-  let saving = false;
-  let saveQueued = false;
-  let savePromise: Promise<void> | null = null;
-  let autoSaveTimer: number | null = null;
-  let mode: 'edit' | 'preview' = 'edit';
-  let loaded = false;
-  let applyingRemote = false;
-  let autoReloadSeq = 0;
-  let editorView: EditorView | null = null;
-  let previewHandle: PreviewHandle | null = null;
-  let remoteNewRevId: Id | null = null;
+  let base: Id = item?.revId ?? '';
+  let crlf = false;
+  let saved = '';
+  let text = '';
+  let loaded = !item;
+  let mode: 'read' | 'edit' = item && md ? 'read' : 'edit';
+  let editor: NoteEditor | null = null;
+  let ownBar = false; // スマホで、自前の編集バーが出ている
+  let preview: PreviewHandle | null = null;
+  let busy: Promise<void> | null = null;
+  let timer: number | null = null;
+  /** 編集中に届いた、新しい版 */
+  let arrived: Id | null = null;
+  let reloads = 0;
 
-  const isMd = isMarkdownItem(initialItem);
+  const isStale = (): boolean => destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
 
-  const root = el('div', 'kinko-note-view');
+  // ---- 画面 ----
 
-  // ヘッダー（タイトル・保存状態・モード切替・操作）
-  const header = el('div', 'kinko-detail-header');
-  const titleBlock = el('div', 'kinko-detail-title-block');
-  const titleEl = el('h2', 'kinko-detail-title', initialItem.name);
-  const saveStatusEl = el('span', 'kinko-save-status', '読み込み中…');
-  saveStatusEl.setAttribute('aria-live', 'polite');
-  titleBlock.append(titleEl, saveStatusEl);
+  const root = el('div', 'kinko-detail');
+  const bar = detailBar(host, item ? displayName(item) : '', on.back);
+  let nameInput: HTMLInputElement | null = null;
+  if (fresh) {
+    nameInput = el('input', 'kinko-bar-title kinko-title-input');
+    nameInput.type = 'text';
+    nameInput.value = fresh.name;
+    nameInput.placeholder = '無題（ここで名前を付ける）';
+    nameInput.setAttribute('aria-label', 'ノートの名前');
+    nameInput.enterKeyHint = 'next';
+    bar.title.replaceWith(nameInput);
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      editor?.focus();
+    });
+    nameInput.addEventListener('change', () => void named());
+  } else {
+    const parent = item?.parentId ? service.item(item.parentId) : null;
+    if (parent) bar.title.before(el('span', 'kinko-bar-crumb', `${parent.name} ›`));
+  }
+  const status = el('button', 'kinko-save clickable-icon');
+  status.type = 'button';
+  const statusText = el('span');
+  status.append(el('span', 'kinko-dot'), statusText);
+  status.addEventListener('click', () => void save().catch(() => undefined));
+  bar.status.append(status);
 
-  const controls = el('div', 'kinko-detail-controls');
-
-  const modeSeg = el('div', 'kinko-segmented');
-  const editTabBtn = el('button', 'kinko-seg-btn kinko-is-active', '編集');
-  editTabBtn.type = 'button';
-  const previewTabBtn = el('button', 'kinko-seg-btn', 'プレビュー');
-  previewTabBtn.type = 'button';
-  if (isMd) {
-    modeSeg.append(editTabBtn, previewTabBtn);
-    controls.append(modeSeg);
+  const secretBtn = iconButton(host, 'key-round', '秘密の値の欄を入れる', () => editor?.insertSecret());
+  const modeBtn = iconButton(host, 'pencil', '編集', () => setMode(mode === 'read' ? 'edit' : 'read'));
+  const menuBtn = iconButton(host, 'more-horizontal', 'このノートの操作', () => item && on.itemMenu(item, menuBtn));
+  if (md) bar.right.append(secretBtn, modeBtn);
+  bar.right.append(menuBtn);
+  if (on.lock) {
+    const lock = iconButton(host, 'lock', 'ロック', on.lock);
+    lock.classList.add('kinko-only-narrow');
+    bar.right.append(lock);
   }
 
-  const saveBtn = el('button', 'kinko-btn kinko-btn-sm', '保存');
-  saveBtn.type = 'button';
-  saveBtn.disabled = true;
-
-  const historyBtn = el('button', 'kinko-btn kinko-btn-sm', '履歴');
-  historyBtn.type = 'button';
-
-  const exportBtn = el('button', 'kinko-btn kinko-btn-sm', '書き出し');
-  exportBtn.type = 'button';
-
-  const renameBtn = el('button', 'kinko-icon-btn');
-  renameBtn.type = 'button';
-  renameBtn.setAttribute('aria-label', '名前を変更');
-  renameBtn.title = '名前を変更';
-  host.setIcon(renameBtn, 'pencil');
-
-  const moveBtn = el('button', 'kinko-icon-btn');
-  moveBtn.type = 'button';
-  moveBtn.setAttribute('aria-label', '移動');
-  moveBtn.title = '移動';
-  host.setIcon(moveBtn, 'folder-input');
-
-  const deleteBtn = el('button', 'kinko-icon-btn kinko-icon-btn-danger');
-  deleteBtn.type = 'button';
-  deleteBtn.setAttribute('aria-label', '削除');
-  deleteBtn.title = '削除';
-  host.setIcon(deleteBtn, 'trash-2');
-
-  const iconGroup = el('div', 'kinko-icon-group');
-  iconGroup.append(renameBtn, moveBtn, deleteBtn);
-
-  controls.append(saveBtn, historyBtn, exportBtn, iconGroup);
-  header.append(titleBlock, controls);
-
-  // 分岐バナー & 外部更新バナー
-  const conflictBanner = el('div', 'kinko-inline-banner kinko-alert-warn');
-  conflictBanner.hidden = true;
-  const conflictText = el('span', '', 'この項目には複数の分岐があります。並べて確認し、1 つに統合できます。');
-  const conflictBtn = el('button', 'kinko-btn kinko-btn-sm kinko-btn-primary', '分岐を統合');
-  conflictBtn.type = 'button';
-  conflictBtn.addEventListener('click', () => callbacks.onOpenMerge(itemId));
-  conflictBanner.append(conflictText, conflictBtn);
-
-  const remoteUpdateBanner = el('div', 'kinko-inline-banner kinko-alert-info');
-  remoteUpdateBanner.hidden = true;
-  const remoteText = el(
-    'span',
-    '',
-    '同期で新しい版が届きました。編集中の内容はそのまま保持しています。',
+  const conflict = el('div', 'kinko-notice kinko-notice-warn');
+  conflict.append(icon(host, 'git-fork'), el('span', 'kinko-notice-text', '2 つの版に分かれています'), textButton('統合する', () => item && on.openMerge(item.id)));
+  const remote = el('div', 'kinko-notice');
+  remote.append(
+    el('span', 'kinko-notice-text', '別の端末の新しい版が届きました'),
+    textButton('読み直す', () => void load(arrived ?? undefined)),
+    textButton('このまま', () => (remote.hidden = true)),
   );
-  const remoteReloadBtn = el('button', 'kinko-btn kinko-btn-sm', '新しい版を読み直す');
-  remoteReloadBtn.type = 'button';
-  const remoteKeepBtn = el('button', 'kinko-btn kinko-btn-sm', 'このまま編集を続ける');
-  remoteKeepBtn.type = 'button';
-  remoteUpdateBanner.append(remoteText, remoteReloadBtn, remoteKeepBtn);
+  conflict.hidden = remote.hidden = true;
 
-  // 本文エリア
-  const bodyHost = el('div', 'kinko-note-body');
-  const editorHost = el('div', 'kinko-editor-host');
-  const previewHost = el('div', 'kinko-preview-host');
-  previewHost.hidden = true;
-  const messageHost = el('div', 'kinko-empty-panel');
-  messageHost.hidden = true;
-  bodyHost.append(editorHost, previewHost, messageHost);
-
-  root.append(header, conflictBanner, remoteUpdateBanner, bodyHost);
+  const readHost = el('div', 'kinko-read');
+  const editHost = el('div', 'kinko-edit');
+  const message = el('div', 'kinko-empty');
+  message.hidden = true;
+  root.append(bar.root, conflict, remote, readHost, editHost, message);
   container.append(root);
 
-  function isStale(): boolean {
-    return destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
+  function setStatus(s: Status, detail = ''): void {
+    status.dataset.status = s;
+    statusText.textContent = detail || STATUS[s];
+    status.disabled = s !== 'dirty' && s !== 'error';
+  }
+  function paint(): void {
+    const reading = mode === 'read';
+    readHost.hidden = !loaded || !reading;
+    editHost.hidden = !loaded || reading;
+    // 自前の編集バーには、同じボタンがある
+    secretBtn.hidden = !loaded || reading || ownBar;
+    modeBtn.hidden = !loaded;
+    setIconButton(host, modeBtn, reading ? 'pencil' : 'book-open', reading ? '編集' : '閲覧');
+    menuBtn.hidden = !item;
+    conflict.hidden = !item?.conflict;
+    if (item && !nameInput) bar.title.textContent = displayName(item);
   }
 
-  function setSaveStatus(status: SaveStatus, detail?: string): void {
-    saveStatusEl.dataset.status = status;
-    switch (status) {
-      case 'loading':
-        saveStatusEl.textContent = '読み込み中…';
-        break;
-      case 'saved':
-        saveStatusEl.textContent = '保存済み';
-        break;
-      case 'dirty':
-        saveStatusEl.textContent = '未保存の変更あり';
-        break;
-      case 'saving':
-        saveStatusEl.textContent = '保存中…';
-        break;
-      case 'error':
-        saveStatusEl.textContent = detail ? `保存失敗: ${detail}` : '保存に失敗しました';
-        break;
-      case 'unavailable':
-        saveStatusEl.textContent = '同期待ち';
-        break;
-    }
-    saveBtn.disabled = !loaded || saving || !dirty;
-  }
+  const current = (): string => (editor ? editor.getText() : text);
+  const changed = (): boolean => (item ? current() !== saved : !!current().trim() || !!nameInput?.value.trim());
 
-  function currentEditorText(): string {
-    return editorView ? editorView.state.doc.toString() : savedText;
-  }
-
-  function scheduleAutoSave(): void {
-    if (autoSaveTimer !== null) {
-      window.clearTimeout(autoSaveTimer);
-    }
-    autoSaveTimer = window.setTimeout(() => {
-      autoSaveTimer = null;
-      if (!isStale() && dirty) {
-        void runSave();
-      }
-    }, AUTOSAVE_DELAY_MS);
-  }
-
-  function cancelAutoSave(): void {
-    if (autoSaveTimer !== null) {
-      window.clearTimeout(autoSaveTimer);
-      autoSaveTimer = null;
-    }
-  }
-
-  let lastSaveError: unknown = null;
-
-  async function runSave(throwOnError = false): Promise<void> {
-    if (isStale() || !loaded) return;
-    if (!dirty && !saving) return;
-
-    if (saving) {
-      // 保存中にも入力があった場合はキューに積み、現行保存が終わったら続けて保存する
-      saveQueued = true;
-      if (savePromise) {
-        await savePromise;
-      }
-      if (throwOnError && lastSaveError !== null) {
-        throw lastSaveError;
-      }
-      return;
-    }
-
-    cancelAutoSave();
-    saving = true;
-    lastSaveError = null;
-    setSaveStatus('saving');
-
-    const doLoop = async () => {
-      try {
-        while (!isStale()) {
-          const textToSave = currentEditorText();
-          if (textToSave === savedText && !dirty) {
-            break;
-          }
-          saveQueued = false;
-          const wireText = usesCrlf ? textToSave.replace(/\n/g, '\r\n') : textToSave;
-          const bytes = new TextEncoder().encode(wireText);
-          const newRevId = await service.write(itemId, baseRevId, bytes);
-          if (isStale()) return;
-
-          baseRevId = newRevId;
-          savedText = textToSave;
-          remoteNewRevId = null;
-          remoteUpdateBanner.hidden = true;
-
-          // 保存中にさらに編集されたか確認し、入力を失わない
-          const latestText = currentEditorText();
-          if (latestText !== savedText || saveQueued) {
-            dirty = true;
-            setSaveStatus('saving');
-            continue;
-          }
-
-          dirty = false;
-          setSaveStatus('saved');
-          const refreshed = service.item(itemId);
-          if (refreshed) {
-            currentItem = refreshed;
-            conflictBanner.hidden = !refreshed.conflict;
-          }
-          break;
-        }
-      } catch (err) {
-        lastSaveError = err;
-        if (isStale()) return;
-        const msg = getErrorMessage(err, '保存できませんでした');
-        setSaveStatus('error', msg);
-        host.notice(`保存に失敗しました: ${msg}`);
-      } finally {
-        saving = false;
-        savePromise = null;
-        if (!isStale() && !dirty && saveStatusEl.dataset.status === 'saving') {
-          setSaveStatus('saved');
-        }
-        saveBtn.disabled = !loaded || saving || !dirty;
-      }
-    };
-
-    savePromise = doLoop();
-    await savePromise;
-    if (throwOnError && lastSaveError !== null) {
-      throw lastSaveError;
-    }
-  }
-
-  function buildEditor(initialText: string): void {
-    if (editorView) {
-      editorView.destroy();
-      editorView = null;
-    }
-    clearEl(editorHost);
-
-    const kinkoTheme = EditorView.theme({
-      '&': {
-        height: '100%',
-        backgroundColor: 'transparent',
-        color: 'var(--text-normal)',
-        fontFamily: 'var(--font-text, inherit)',
-        fontSize: '15px',
-      },
-      '.cm-scroller': {
-        overflow: 'auto',
-        fontFamily: 'inherit',
-        lineHeight: '1.7',
-        padding: '16px 20px',
-      },
-      '.cm-content': {
-        caretColor: 'var(--interactive-accent)',
-        minHeight: '320px',
-      },
-      '.cm-cursor, .cm-dropCursor': {
-        borderLeftColor: 'var(--interactive-accent)',
-      },
-      '&.cm-focused': {
-        outline: 'none',
-      },
-      '.cm-activeLine': {
-        backgroundColor: 'var(--background-modifier-hover)',
-      },
-      '.cm-selectionBackground, ::selection': {
-        backgroundColor: 'var(--text-selection, rgba(100, 120, 255, 0.25))',
-      },
-    });
-
-    // 明暗どちらのテーマでも読みやすい CSS 変数ベースのシンタックスハイライト
-    const colorMap: Record<string, string> = {
-      '#404740': 'var(--kinko-muted)',
-      '#708': 'var(--kinko-accent)',
-      '#219': 'var(--kinko-accent)',
-      '#164': 'var(--kinko-ok)',
-      '#a11': 'var(--kinko-danger)',
-      '#e40': 'var(--kinko-warn)',
-      '#00f': 'var(--kinko-accent)',
-      '#30a': 'var(--kinko-accent)',
-      '#085': 'var(--kinko-ok)',
-      '#167': 'var(--kinko-accent)',
-      '#256': 'var(--kinko-accent)',
-      '#940': 'var(--kinko-muted)',
-      '#f00': 'var(--kinko-danger)',
-    };
-    const kinkoHighlightStyle = HighlightStyle.define(
-      defaultHighlightStyle.specs.map((spec) => {
-        const mapped: Record<string, unknown> = { ...spec };
-        if (typeof mapped['color'] === 'string') {
-          mapped['color'] = colorMap[mapped['color']] ?? 'var(--kinko-accent)';
-        }
-        // 見出しの下線を除き、太字と文字サイズ感で読みやすくする
-        if (mapped['fontWeight'] === 'bold' && mapped['textDecoration'] === 'underline') {
-          delete mapped['textDecoration'];
-          mapped['color'] = 'var(--kinko-text)';
-        }
-        return mapped as (typeof defaultHighlightStyle.specs)[number];
-      }),
-    );
-
-    const extensions = [
-      history(),
-      drawSelection(),
-      highlightActiveLine(),
-      bracketMatching(),
-      highlightSelectionMatches(),
-      syntaxHighlighting(kinkoHighlightStyle, { fallback: true }),
-      EditorView.lineWrapping,
-      placeholder('ここにノートを書いてください…（Ctrl/Cmd+S で保存、入力停止 10 秒後に自動保存）'),
-      kinkoTheme,
-      keymap.of([
-        {
-          key: 'Mod-s',
-          preventDefault: true,
-          run: () => {
-            void runSave();
-            return true;
-          },
-        },
-        indentWithTab,
-        ...defaultKeymap,
-        ...historyKeymap,
-        ...searchKeymap,
-      ]),
-      EditorView.updateListener.of((update) => {
-        if (!update.docChanged || isStale() || applyingRemote) return;
-        const nowText = update.state.doc.toString();
-        dirty = nowText !== savedText;
-        if (dirty) {
-          if (!saving) {
-            setSaveStatus('dirty');
-            scheduleAutoSave();
-          } else {
-            saveQueued = true;
-          }
-        } else if (!saving) {
-          cancelAutoSave();
-          setSaveStatus('saved');
-        }
-      }),
-    ];
-
-    if (isMd) {
-      extensions.push(markdown());
-    }
-
-    const state = EditorState.create({
-      doc: initialText,
-      extensions,
-    });
-
-    editorView = new EditorView({
-      state,
-      parent: editorHost,
-    });
-  }
-
-  function switchMode(next: 'edit' | 'preview'): void {
-    if (!isMd || !loaded) return;
+  function setMode(next: 'read' | 'edit', focus = true): void {
+    if (!loaded || (next === 'read' && !md)) return;
+    const from = mode === 'read' ? readHost : (editHost.querySelector<HTMLElement>('.cm-scroller') ?? editHost);
+    const ratio = from.scrollTop / Math.max(1, from.scrollHeight - from.clientHeight);
+    const moved = mode !== next;
     mode = next;
-    const isPreview = mode === 'preview';
-    editTabBtn.classList.toggle('kinko-is-active', !isPreview);
-    previewTabBtn.classList.toggle('kinko-is-active', isPreview);
-    editorHost.hidden = isPreview;
-    previewHost.hidden = !isPreview;
-
-    if (isPreview) {
-      if (!previewHandle) {
-        previewHandle = mountMarkdownPreview(
-          previewHost,
-          service,
-          host,
-          callbacks.onOpenItem,
-          getGeneration,
-        );
-      }
-      previewHandle.update(currentEditorText());
-    } else if (editorView) {
-      editorView.focus();
+    paint();
+    if (next === 'read') {
+      editor?.rest();
+      preview ??= mountMarkdownPreview(readHost, service, host, { openItem: on.openItem, openTag: on.openTag, toggleTask }, getGeneration);
+      preview.update(current());
+      if (changed()) void save().catch(() => undefined);
+    } else {
+      editor ??= buildEditor();
+      if (focus) editor.focus();
     }
+    // 読んでいた所の近くから続ける
+    if (moved)
+      window.requestAnimationFrame(() => {
+        const to = next === 'read' ? readHost : editHost.querySelector<HTMLElement>('.cm-scroller');
+        if (!isStale() && to) to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
+      });
   }
 
-  async function loadContent(targetRevId?: Id): Promise<void> {
-    loaded = false;
-    setSaveStatus('loading');
-    messageHost.hidden = true;
-    editorHost.hidden = mode === 'preview';
-    previewHost.hidden = mode !== 'preview';
-
-    const latest = service.item(itemId);
-    if (latest) {
-      currentItem = latest;
-      titleEl.textContent = latest.name;
-      conflictBanner.hidden = !latest.conflict;
-    }
-
-    try {
-      const revToLoad = targetRevId ?? currentItem.revId;
-      const rawText = await service.readText(itemId, revToLoad);
-      if (isStale()) return;
-
-      usesCrlf = rawText.includes('\r\n');
-      const normalized = rawText.replace(/\r\n/g, '\n');
-
-      baseRevId = revToLoad;
-      savedText = normalized;
-      dirty = false;
-      loaded = true;
-      remoteNewRevId = null;
-      remoteUpdateBanner.hidden = true;
-      buildEditor(normalized);
-      setSaveStatus('saved');
-      if (mode === 'preview' && isMd) {
-        switchMode('preview');
-      }
-    } catch (err) {
-      if (isStale()) return;
-      const code = getErrorCode(err);
-      loaded = false;
-      editorHost.hidden = true;
-      previewHost.hidden = true;
-      messageHost.hidden = false;
-      clearEl(messageHost);
-
-      if (code === 'not-arrived') {
-        setSaveStatus('unavailable');
-        messageHost.append(
-          el('h3', 'kinko-empty-title', '同期待ちの項目です'),
-          el(
-            'p',
-            'kinko-empty-desc',
-            'このノートの内容断片はまだこの端末に届いていません。同期が終わってから再読込してください。',
-          ),
-        );
-        const retryBtn = el('button', 'kinko-btn kinko-btn-primary', '再読込');
-        retryBtn.type = 'button';
-        retryBtn.addEventListener('click', async () => {
-          await service.refresh();
-          if (!isStale()) {
-            void loadContent();
-          }
-        });
-        messageHost.append(retryBtn);
-      } else {
-        setSaveStatus('error', getErrorMessage(err));
-        messageHost.append(
-          el('h3', 'kinko-empty-title', 'ノートを読み込めませんでした'),
-          el('p', 'kinko-empty-desc', getErrorMessage(err, 'データの読み込みに失敗しました。')),
-        );
-      }
-    }
-  }
-
-  editTabBtn.addEventListener('click', () => switchMode('edit'));
-  previewTabBtn.addEventListener('click', () => switchMode('preview'));
-  saveBtn.addEventListener('click', () => {
-    void runSave();
-  });
-  historyBtn.addEventListener('click', () => callbacks.onOpenHistory(itemId));
-  exportBtn.addEventListener('click', () => callbacks.onExportItem(currentItem));
-  renameBtn.addEventListener('click', () => callbacks.onRenameItem(currentItem));
-  moveBtn.addEventListener('click', () => callbacks.onMoveItem(currentItem));
-  deleteBtn.addEventListener('click', () => callbacks.onDeleteItem(currentItem));
-
-  remoteReloadBtn.addEventListener('click', () => {
-    if (isStale()) return;
-    const nextRev = remoteNewRevId ?? service.item(itemId)?.revId;
-    void loadContent(nextRev);
-  });
-  remoteKeepBtn.addEventListener('click', () => {
-    remoteUpdateBanner.hidden = true;
-  });
-
-  conflictBanner.hidden = !currentItem.conflict;
-  void loadContent();
-
-  async function autoReloadLatest(targetRevId: Id): Promise<void> {
-    const seq = ++autoReloadSeq;
-    try {
-      const rawText = await service.readText(itemId, targetRevId);
-      if (isStale() || seq !== autoReloadSeq || saving) return;
-
-      // 読み込み中に利用者が入力を始めた場合は、編集中の文を黙って差し替えず帯を出す
-      if (dirty) {
-        remoteNewRevId = targetRevId;
-        remoteUpdateBanner.hidden = false;
-        return;
-      }
-
-      usesCrlf = rawText.includes('\r\n');
-      const normalized = rawText.replace(/\r\n/g, '\n');
-      baseRevId = targetRevId;
-      savedText = normalized;
-      remoteNewRevId = null;
-      remoteUpdateBanner.hidden = true;
-
-      if (editorView) {
-        const scrollTop = editorView.scrollDOM.scrollTop;
-        const scrollLeft = editorView.scrollDOM.scrollLeft;
-        const prevMain = editorView.state.selection.main;
-        const anchor = Math.min(prevMain.anchor, normalized.length);
-        const head = Math.min(prevMain.head, normalized.length);
-        applyingRemote = true;
-        try {
-          editorView.dispatch({
-            changes: { from: 0, to: editorView.state.doc.length, insert: normalized },
-            selection: EditorSelection.range(anchor, head),
-          });
-        } finally {
-          applyingRemote = false;
+  const find = (target: string): ItemInfo | null => resolveVaultItemByName(service.items(), safeDecodeURIComponent(target));
+  function buildEditor(): NoteEditor {
+    const options: EditorOptions = {
+      text,
+      markdown: md,
+      onChange() {
+        if (isStale()) return;
+        if (!changed()) {
+          stopTimer();
+          setStatus(item ? 'saved' : 'new');
+          return;
         }
-        editorView.scrollDOM.scrollTop = scrollTop;
-        editorView.scrollDOM.scrollLeft = scrollLeft;
-      }
+        if (!busy) setStatus('dirty');
+        schedule();
+      },
+      onSave: () => void save().catch(() => undefined),
+      onToggleMode: () => setMode('read'),
+      openLink(target) {
+        if (isAllowedExternalUrl(target)) return host.openExternal(target);
+        const to = find(target);
+        if (to?.kind === 'file') on.openItem(to.id);
+        else host.notice('金庫の中に見つかりません。');
+      },
+      openTag: on.openTag,
+      embed(target) {
+        const to = find(target);
+        return to && { name: to.name, render: (box) => renderEmbed(box, to, '', service, host, on.openItem) };
+      },
+      linkNames: () => service.items().flatMap((i) => (i.kind === 'file' && i.id !== item?.id ? [displayName(i)] : [])),
+      async importFiles(files) {
+        try {
+          return (await importFiles(service, item ? (service.item(item.id)?.parentId ?? null) : fresh!.parentId, files)).map((f) => f.name);
+        } catch (e) {
+          host.notice(getErrorMessage(e, '取り込めませんでした。'));
+          return [];
+        }
+      },
+    };
+    const native = md ? host.createEditor(editHost, options) : null;
+    ownBar = !native && !!host.mobile;
+    secretBtn.hidden = ownBar;
+    const made = native ?? createOwnEditor(editHost, options, host);
+    options.text = '';
+    return made;
+  }
 
-      if (mode === 'preview' && previewHandle) {
-        previewHandle.update(normalized);
-      }
-      setSaveStatus('saved');
-    } catch {
-      if (isStale() || seq !== autoReloadSeq) return;
-      remoteNewRevId = targetRevId;
-      remoteUpdateBanner.hidden = false;
+  /** 閲覧のまま、チェックリストの印を切り替える */
+  function toggleTask(line: number): void {
+    const lines = current().split('\n');
+    const next = lines[line]?.replace(/\[([ xX])\]/, (_, c: string) => (c === ' ' ? '[x]' : '[ ]'));
+    if (next === undefined || next === lines[line]) return;
+    lines[line] = next;
+    text = lines.join('\n');
+    editor?.setText(text);
+    void save().catch(() => undefined);
+  }
+
+  // ---- 保存 ----
+
+  function stopTimer(): void {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+  }
+  function schedule(): void {
+    stopTimer();
+    timer = window.setTimeout(() => {
+      timer = null;
+      if (!isStale()) void save().catch(() => undefined);
+    }, AUTOSAVE_MS);
+  }
+  const encode = (t: string): Uint8Array => new TextEncoder().encode(crlf ? t.replace(/\n/g, '\r\n') : t);
+  const freshName = (): string => freeName(service, fresh!.parentId, `${safeName(nameInput?.value ?? '') || '無題'}.md`);
+
+  /** 1 回だけ保存する。保存の間に書き足された分は、次の自動保存に任せる */
+  async function save(): Promise<void> {
+    if (busy) {
+      await busy.catch(() => undefined);
+      if (isStale() || !changed()) return;
     }
+    busy ??= once().finally(() => (busy = null));
+    return busy;
+  }
+  async function once(): Promise<void> {
+    stopTimer();
+    if (isStale() || !loaded || !changed()) return;
+    const now = current();
+    setStatus('saving');
+    try {
+      if (item) base = await service.write(item.id, base, encode(now));
+      else {
+        const id = await service.createFile(fresh!.parentId, freshName(), 'text/markdown', encode(now));
+        if (isStale()) return;
+        item = service.item(id)!;
+        base = item.revId;
+        on.created(id);
+      }
+    } catch (e) {
+      if (!isStale()) {
+        setStatus('error');
+        host.notice(`保存できませんでした。${getErrorMessage(e, '')}`);
+      }
+      throw e;
+    }
+    if (isStale()) return;
+    saved = now;
+    item = service.item(item.id) ?? item;
+    arrived = null;
+    remote.hidden = true;
+    paint();
+    if (changed()) {
+      setStatus('dirty');
+      schedule();
+    } else setStatus('saved');
+  }
+  async function saveAll(): Promise<void> {
+    while (!isStale() && loaded && (busy || changed())) await save();
+  }
+  /** 新しいノートに名前を付けた。もう保存してあれば、名前を変える */
+  async function named(): Promise<void> {
+    const stem = safeName(nameInput!.value);
+    if (!item) return void save().catch(() => undefined);
+    const name = `${stem || '無題'}.md`;
+    if (item.name === name) return;
+    try {
+      await service.rename(item.id, freeName(service, item.parentId, name));
+    } catch (e) {
+      if (!isStale()) host.notice(getErrorMessage(e, '名前を変えられませんでした。'));
+    }
+  }
+
+  // ---- 読み込み ----
+
+  async function load(rev?: Id): Promise<void> {
+    if (!item) return;
+    const seq = ++reloads;
+    message.hidden = true;
+    if (!loaded) setStatus('loading');
+    try {
+      const want = rev ?? service.item(item.id)?.revId ?? item.revId;
+      const raw = await service.readText(item.id, want);
+      if (isStale() || seq !== reloads) return;
+      crlf = raw.includes('\r\n');
+      text = saved = raw.replace(/\r\n/g, '\n');
+      base = want;
+      arrived = null;
+      remote.hidden = true;
+      stopTimer();
+      editor?.setText(text);
+      const first = !loaded;
+      loaded = true;
+      paint();
+      setStatus('saved');
+      if (mode === 'read') setMode('read');
+      else if (first) setMode('edit', false);
+    } catch (e) {
+      if (isStale() || seq !== reloads) return;
+      const waiting = getErrorCode(e) === 'not-arrived';
+      loaded = false;
+      paint();
+      setStatus(waiting ? 'waiting' : 'error', waiting ? '' : '読めません');
+      status.disabled = true;
+      message.hidden = false;
+      message.replaceChildren(
+        el('div', 'kinko-empty-title', waiting ? '同期を待っています' : '読み込めませんでした'),
+        el('p', 'kinko-empty-text', waiting ? 'このノートの内容は、まだこの端末に全部届いていません。' : getErrorMessage(e)),
+        textButton('読み直す', () => void service.refresh().then(() => (isStale() ? undefined : load())), 'mod-cta'),
+      );
+    }
+  }
+
+  paint();
+  if (item) void load();
+  else {
+    setStatus('new');
+    setMode('edit');
   }
 
   return {
-    itemId,
-    async flush() {
-      cancelAutoSave();
-      if (isStale() || !loaded) return;
-      if (dirty || saving) {
-        await runSave(true);
+    itemId: () => item?.id ?? null,
+    edit: () => setMode('edit'),
+    async flush(orStash = false) {
+      stopTimer();
+      if (isStale() || !loaded || (!busy && !changed())) return;
+      if (!orStash) return saveAll();
+      let late: number | null = null;
+      try {
+        await Promise.race([saveAll(), new Promise<never>((_, ng) => (late = window.setTimeout(() => ng(new Error('時間切れ')), LOCK_WAIT_MS)))]);
+      } catch {
+        if (isStale()) return;
+        await service.stash(item ? { id: item.id, baseRevId: base } : { name: freshName(), parentId: fresh!.parentId }, encode(current()));
+        host.notice('保存できなかったため、書きかけを暗号化して、この端末に残しました。次に開いた時に保存します。');
+      } finally {
+        if (late !== null) window.clearTimeout(late);
       }
     },
-    keepCursorVisible() {
-      if (isStale() || !editorView?.hasFocus) return;
-      const { head } = editorView.state.selection.main;
-      editorView.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'nearest', yMargin: 24 }) });
-    },
+    reveal: () => editor?.reveal(),
     onItemsUpdated() {
-      if (isStale()) return;
-      const latest = service.item(itemId);
+      if (isStale() || !item) return;
+      const latest = service.item(item.id);
       if (!latest) return;
-      currentItem = latest;
-      titleEl.textContent = latest.name;
-      conflictBanner.hidden = !latest.conflict;
-
+      item = latest;
+      paint();
       // 開いている版がまだ先端なら、代表が別の枝へ移っても（分岐）、自分の文を差し替えない
-      const stillHead = service.revisions(itemId).some((r) => r.revId === baseRevId && r.head);
-      if (loaded && latest.revId !== baseRevId && !stillHead && !saving) {
-        if (dirty) {
-          // 未保存の変更があるときは、編集中の文を黙って差し替えず帯を出す
-          remoteNewRevId = latest.revId;
-          remoteUpdateBanner.hidden = false;
-        } else {
-          // 未保存の変更が無ければ自動で読み直し、古い版からの不要な分岐を防ぐ
-          void autoReloadLatest(latest.revId);
-        }
-      }
+      if (!loaded || busy || latest.revId === base || service.revisions(item.id).some((r) => r.revId === base && r.head)) return;
+      if (changed()) {
+        arrived = latest.revId;
+        remote.hidden = false;
+      } else void load(latest.revId);
     },
+    commands: () => ({
+      ...(md && loaded && { 'toggle-mode': () => setMode(mode === 'read' ? 'edit' : 'read') }),
+      ...(md && mode === 'edit' && editor && { 'insert-secret': () => editor?.insertSecret() }),
+      ...(mode === 'edit' && loaded && { save: () => void save().catch(() => undefined) }),
+    }),
     destroy() {
       destroyed = true;
-      cancelAutoSave();
-      if (editorView) {
-        editorView.destroy();
-        editorView = null;
-      }
-      if (previewHandle) {
-        previewHandle.destroy();
-        previewHandle = null;
-      }
-      savedText = '';
-      dirty = false;
-      loaded = false;
+      stopTimer();
+      editor?.destroy();
+      preview?.destroy();
+      editor = preview = null;
+      // 外した部品への参照がどこかに残っても、そこから本文や名前へたどれないようにする
+      text = saved = '';
+      item = null;
+      if (fresh) fresh.name = '';
       clearEl(container);
     },
   };

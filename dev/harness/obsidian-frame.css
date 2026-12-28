@@ -89,6 +89,15 @@ body.is-mobile .app-container {
   width: 180px;
   border-radius: 26px;
 }
+.view-actions {
+  position: absolute;
+  inset-inline-end: 12px;
+}
+button.view-action {
+  padding: 10px;
+  background: none;
+  color: var(--text-muted);
+}
 #keyboard {
   position: fixed;
   inset: auto 0 0;

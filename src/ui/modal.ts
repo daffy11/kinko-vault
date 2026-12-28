@@ -1,5 +1,5 @@
-import type { Id, ItemInfo, KinkoHost } from '../core/api.ts';
-import { clearEl, el } from './types.ts';
+import type { KinkoHost } from '../core/api.ts';
+import { clearEl, el, iconButton } from './types.ts';
 
 export interface ModalController {
   confirm(options: {
@@ -18,12 +18,6 @@ export interface ModalController {
     confirmLabel: string;
     validate?: (val: string) => string | null;
   }): Promise<string | null>;
-  pickFolder(options: {
-    title: string;
-    folders: ItemInfo[];
-    currentParentId: Id | null;
-    excludeIds: Set<Id>;
-  }): Promise<Id | null | undefined>;
   closeAllSync(): void;
 }
 
@@ -62,10 +56,7 @@ export function createModalController(overlayHost: HTMLElement, host: KinkoHost)
 
       const header = el('div', 'kinko-modal-header');
       const titleEl = el('h3', 'kinko-modal-title', title);
-      const closeBtn = el('button', 'kinko-icon-btn');
-      closeBtn.type = 'button';
-      closeBtn.setAttribute('aria-label', '閉じる');
-      host.setIcon(closeBtn, 'x');
+      const closeBtn = iconButton(host, 'x', '閉じる');
       header.append(titleEl, closeBtn);
 
       const body = el('div', 'kinko-modal-body');
@@ -128,7 +119,7 @@ export function createModalController(overlayHost: HTMLElement, host: KinkoHost)
           const msg = el('p', 'kinko-modal-text', options.message);
           body.append(msg);
           if (options.warning) {
-            const warn = el('div', 'kinko-alert kinko-alert-warn', options.warning);
+            const warn = el('div', 'kinko-callout kinko-callout-warn', options.warning);
             body.append(warn);
           }
 
@@ -138,7 +129,7 @@ export function createModalController(overlayHost: HTMLElement, host: KinkoHost)
 
           const okBtn = el(
             'button',
-            options.danger ? 'kinko-btn kinko-btn-danger' : 'kinko-btn kinko-btn-primary',
+            options.danger ? 'kinko-btn mod-warning' : 'kinko-btn mod-cta',
             options.confirmLabel,
           );
           okBtn.type = 'button';
@@ -174,7 +165,7 @@ export function createModalController(overlayHost: HTMLElement, host: KinkoHost)
           cancelBtn.type = 'button';
           cancelBtn.addEventListener('click', () => finish(null));
 
-          const okBtn = el('button', 'kinko-btn kinko-btn-primary', options.confirmLabel);
+          const okBtn = el('button', 'kinko-btn mod-cta', options.confirmLabel);
           okBtn.type = 'button';
 
           const submit = () => {
@@ -200,87 +191,6 @@ export function createModalController(overlayHost: HTMLElement, host: KinkoHost)
           return input;
         },
         null,
-      );
-    },
-
-    pickFolder(options) {
-      // undefined = キャンセル, null = 最上位, string = 選択したフォルダー ID
-      return openDialog<Id | null | undefined>(
-        options.title,
-        (body, footer, finish) => {
-          let selected: Id | null = options.currentParentId;
-          const list = el('div', 'kinko-folder-picker');
-          list.setAttribute('role', 'listbox');
-          list.setAttribute('aria-label', '移動先のフォルダー');
-
-          // 階層順に整列
-          const byParent = new Map<Id | null, ItemInfo[]>();
-          for (const f of options.folders) {
-            if (f.kind !== 'folder' || options.excludeIds.has(f.id)) continue;
-            const pid = f.parentId;
-            const arr = byParent.get(pid) ?? [];
-            arr.push(f);
-            byParent.set(pid, arr);
-          }
-          for (const arr of byParent.values()) {
-            arr.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
-          }
-
-          const buttons: Array<{ id: Id | null; btn: HTMLButtonElement }> = [];
-
-          const addChoice = (id: Id | null, label: string, depth: number) => {
-            const btn = el('button', 'kinko-folder-choice');
-            btn.type = 'button';
-            btn.setAttribute('role', 'option');
-            btn.style.paddingLeft = `${12 + depth * 18}px`;
-            const ico = el('span', 'kinko-ico');
-            host.setIcon(ico, id === null ? 'home' : 'folder');
-            const nameEl = el('span', 'kinko-truncate', label);
-            btn.append(ico, nameEl);
-            btn.addEventListener('click', () => {
-              selected = id;
-              refreshSelection();
-            });
-            list.append(btn);
-            buttons.push({ id, btn });
-          };
-
-          addChoice(null, '最上位（ルート）', 0);
-
-          const walk = (pid: Id | null, depth: number, visited: Set<Id>) => {
-            const children = byParent.get(pid) ?? [];
-            for (const c of children) {
-              if (visited.has(c.id)) continue;
-              visited.add(c.id);
-              addChoice(c.id, c.name, depth);
-              walk(c.id, depth + 1, visited);
-            }
-          };
-          walk(null, 1, new Set());
-
-          const refreshSelection = () => {
-            for (const entry of buttons) {
-              const isSel = entry.id === selected;
-              entry.btn.classList.toggle('kinko-is-selected', isSel);
-              entry.btn.setAttribute('aria-selected', String(isSel));
-            }
-          };
-          refreshSelection();
-
-          body.append(list);
-
-          const cancelBtn = el('button', 'kinko-btn', 'キャンセル');
-          cancelBtn.type = 'button';
-          cancelBtn.addEventListener('click', () => finish(undefined));
-
-          const okBtn = el('button', 'kinko-btn kinko-btn-primary', 'ここへ移動');
-          okBtn.type = 'button';
-          okBtn.addEventListener('click', () => finish(selected));
-
-          footer.append(cancelBtn, okBtn);
-          return okBtn;
-        },
-        undefined,
       );
     },
 

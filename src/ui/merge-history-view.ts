@@ -3,6 +3,8 @@ import type { ModalController } from './modal.ts';
 import {
   clearEl,
   createBlobTracker,
+  detailBar,
+  displayName,
   el,
   formatBytes,
   formatDateTime,
@@ -27,21 +29,12 @@ export function mountMergeView(
   let destroyed = false;
   const startGen = getGeneration();
 
-  const root = el('div', 'kinko-subview');
-  const header = el('div', 'kinko-detail-header');
-  const titleBlock = el('div', 'kinko-detail-title-block');
-  titleBlock.append(
-    el('h2', 'kinko-detail-title', `分岐の統合: ${item.name}`),
-    el('span', 'kinko-detail-meta', '2 つの先端を比べて採用する内容を選んでください。'),
-  );
-  const backBtn = el('button', 'kinko-btn kinko-btn-sm', '項目へ戻る');
-  backBtn.type = 'button';
-  backBtn.addEventListener('click', onDone);
-  header.append(titleBlock, backBtn);
-
-  const body = el('div', 'kinko-subview-body');
-  body.append(el('div', 'kinko-empty-inline', '分岐の内容を比較しています…'));
-  root.append(header, body);
+  const root = el('div', 'kinko-detail');
+  const bar = detailBar(host, displayName(item), onDone);
+  bar.status.textContent = '2 つの版を比べて、残す内容を選びます';
+  const body = el('div', 'kinko-sub');
+  body.append(el('div', 'kinko-empty-line', '分岐の内容を比較しています…'));
+  root.append(bar.root, body);
   container.append(root);
 
   function isStale(): boolean {
@@ -54,6 +47,7 @@ export function mountMergeView(
       if (isStale()) return;
 
       const [headA, headB] = proposal.heads;
+      const shown = [headA.revId, headB.revId];
       const isText = isTextItem(item);
       let textA: string | null = null;
       let textB: string | null = null;
@@ -71,10 +65,10 @@ export function mountMergeView(
       const grid = el('div', 'kinko-merge-grid');
       grid.append(
         buildHeadCard('A', headA, textA, async () => {
-          await runResolve({ keep: headA.revId }, '版 A を採用して統合しました。');
+          await runResolve({ keep: headA.revId }, shown, '版 A を採用して統合しました。');
         }),
         buildHeadCard('B', headB, textB, async () => {
-          await runResolve({ keep: headB.revId }, '版 B を採用して統合しました。');
+          await runResolve({ keep: headB.revId }, shown, '版 B を採用して統合しました。');
         }),
       );
       body.append(grid);
@@ -91,7 +85,7 @@ export function mountMergeView(
       const bothBtn = el('button', 'kinko-btn', '両方残す');
       bothBtn.type = 'button';
       bothBtn.addEventListener('click', () => {
-        void runResolve({ both: true }, '両方の版を残して分岐を解消しました。');
+        void runResolve({ both: true }, shown, '両方の版を残して分岐を解消しました。');
       });
       bothRow.append(bothBtn);
       body.append(bothRow);
@@ -102,7 +96,7 @@ export function mountMergeView(
         const heading = el('h3', 'kinko-card-title', '統合案を直して保存');
         const statusBanner = el(
           'div',
-          proposal.clean ? 'kinko-alert kinko-alert-ok' : 'kinko-alert kinko-alert-warn',
+          proposal.clean ? 'kinko-callout' : 'kinko-callout kinko-callout-warn',
           proposal.clean
             ? '自動で衝突なく結合できました。内容を確認して保存できます。'
             : '衝突箇所に <<<<<<< などの目印が残っています。不要な行を直してから保存してください。',
@@ -112,10 +106,10 @@ export function mountMergeView(
         textarea.value = proposal.text;
         textarea.setAttribute('aria-label', '統合案の本文');
 
-        const saveMergeBtn = el('button', 'kinko-btn kinko-btn-primary', '統合案を保存');
+        const saveMergeBtn = el('button', 'kinko-btn mod-cta', '統合案を保存');
         saveMergeBtn.type = 'button';
         saveMergeBtn.addEventListener('click', () => {
-          void runResolve({ text: textarea.value }, '統合案を保存しました。');
+          void runResolve({ text: textarea.value }, shown, '統合案を保存しました。');
         });
 
         mergeSection.append(heading, statusBanner, textarea, saveMergeBtn);
@@ -127,7 +121,7 @@ export function mountMergeView(
       body.append(
         el(
           'div',
-          'kinko-alert kinko-alert-error',
+          'kinko-callout kinko-callout-bad',
           getErrorMessage(err, '分岐の比較データを取得できませんでした。'),
         ),
       );
@@ -137,12 +131,13 @@ export function mountMergeView(
   let busy = false;
   async function runResolve(
     how: { keep: Id } | { text: string } | { both: true },
+    shown: Id[],
     successMsg: string,
   ): Promise<void> {
     if (busy || isStale()) return;
     busy = true;
     try {
-      await service.resolve(item.id, how);
+      await service.resolve(item.id, how, shown);
       if (isStale()) return;
       host.notice(successMsg);
       onDone();
@@ -187,14 +182,14 @@ function buildHeadCard(
     const pre = el('pre', 'kinko-merge-pre', textContent);
     card.append(pre);
   } else if (!rev.available) {
-    card.append(el('div', 'kinko-empty-inline', 'この版のデータはまだ届いていません（同期待ち）。'));
+    card.append(el('div', 'kinko-empty-line', 'この版のデータはまだ届いていません（同期待ち）。'));
   } else if (rev.deleted) {
-    card.append(el('div', 'kinko-empty-inline', 'この版では削除されています。'));
+    card.append(el('div', 'kinko-empty-line', 'この版では削除されています。'));
   } else {
-    card.append(el('div', 'kinko-empty-inline', 'バイナリファイル（サイズと更新日時で選んでください）。'));
+    card.append(el('div', 'kinko-empty-line', 'バイナリファイル（サイズと更新日時で選んでください）。'));
   }
 
-  const keepBtn = el('button', 'kinko-btn kinko-btn-primary', `こちら（先端 ${tag}）を採用`);
+  const keepBtn = el('button', 'kinko-btn mod-cta', `こちら（先端 ${tag}）を採用`);
   keepBtn.type = 'button';
   keepBtn.disabled = !rev.available && !rev.deleted;
   keepBtn.addEventListener('click', () => {
@@ -218,25 +213,17 @@ export function mountHistoryView(
   const startGen = getGeneration();
   const blobs = createBlobTracker();
 
-  const root = el('div', 'kinko-subview');
-  const header = el('div', 'kinko-detail-header');
-  const titleBlock = el('div', 'kinko-detail-title-block');
-  titleBlock.append(
-    el('h2', 'kinko-detail-title', `版の履歴: ${item.name}`),
-    el('span', 'kinko-detail-meta', '過去の版を表示したり、その時点の内容へ復元できます。'),
-  );
-  const backBtn = el('button', 'kinko-btn kinko-btn-sm', '項目へ戻る');
-  backBtn.type = 'button';
-  backBtn.addEventListener('click', onDone);
-  header.append(titleBlock, backBtn);
+  const root = el('div', 'kinko-detail');
+  const bar = detailBar(host, displayName(item), onDone);
+  bar.status.textContent = '版の履歴';
 
   const layout = el('div', 'kinko-history-layout');
   const listCol = el('div', 'kinko-history-list');
   const previewCol = el('div', 'kinko-history-preview');
-  previewCol.append(el('div', 'kinko-empty-inline', '左の履歴から版を選ぶと内容を表示します。'));
+  previewCol.append(el('div', 'kinko-empty-line', '版を選ぶと、内容を表示します。'));
   layout.append(listCol, previewCol);
 
-  root.append(header, layout);
+  root.append(bar.root, layout);
   container.append(root);
 
   function isStale(): boolean {
@@ -249,7 +236,7 @@ export function mountHistoryView(
     .sort((a, b) => b.modifiedAt - a.modifiedAt);
 
   if (revisions.length === 0) {
-    listCol.append(el('div', 'kinko-empty-inline', '履歴が見つかりませんでした。'));
+    listCol.append(el('div', 'kinko-empty-line', '履歴が見つかりませんでした。'));
   }
 
   let selectedRevId: Id | null = revisions[0]?.revId ?? null;
@@ -274,7 +261,7 @@ export function mountHistoryView(
         `${rev.thisDevice ? 'この端末' : `端末 ${rev.deviceId.slice(0, 8)}`} ・ ${formatBytes(rev.size)}`,
       ),
     );
-    const restoreBtn = el('button', 'kinko-btn kinko-btn-primary kinko-btn-sm', 'この版を復元');
+    const restoreBtn = el('button', 'kinko-btn mod-cta', 'この版を復元');
     restoreBtn.type = 'button';
     restoreBtn.disabled = !rev.available || rev.deleted;
     restoreBtn.addEventListener('click', async () => {
@@ -299,16 +286,16 @@ export function mountHistoryView(
     previewCol.append(revHead);
 
     if (rev.deleted) {
-      previewCol.append(el('div', 'kinko-empty-inline', 'この版は削除の記録です。'));
+      previewCol.append(el('div', 'kinko-empty-line', 'この版は削除の記録です。'));
       return;
     }
     if (!rev.available) {
-      previewCol.append(el('div', 'kinko-empty-inline', 'この版の内容はまだこの端末に届いていません（同期待ち）。'));
+      previewCol.append(el('div', 'kinko-empty-line', 'この版の内容はまだこの端末に届いていません（同期待ち）。'));
       return;
     }
 
     const contentBox = el('div', 'kinko-history-content');
-    contentBox.append(el('div', 'kinko-empty-inline', '内容を読み込んでいます…'));
+    contentBox.append(el('div', 'kinko-empty-line', '内容を読み込んでいます…'));
     previewCol.append(contentBox);
 
     try {
@@ -334,7 +321,7 @@ export function mountHistoryView(
         contentBox.append(
           el(
             'div',
-            'kinko-empty-inline',
+            'kinko-empty-line',
             `バイナリファイル（${rev.mime ?? '不明'}・${formatBytes(rev.size)}）`,
           ),
         );
@@ -343,7 +330,7 @@ export function mountHistoryView(
       if (isStale()) return;
       clearEl(contentBox);
       contentBox.append(
-        el('div', 'kinko-alert kinko-alert-error', getErrorMessage(err, '版の内容を読み込めませんでした。')),
+        el('div', 'kinko-callout kinko-callout-bad', getErrorMessage(err, '版の内容を読み込めませんでした。')),
       );
     }
   }

@@ -1,13 +1,6 @@
-import type { BlobHandle, ErrorCode, ItemInfo } from '../core/api.ts';
+import type { BlobHandle, ErrorCode, ItemInfo, KinkoHost } from '../core/api.ts';
 
 export type SortMode = 'name-asc' | 'name-desc' | 'modified-desc' | 'modified-asc';
-
-export type MainPanelMode =
-  | { kind: 'empty' }
-  | { kind: 'item'; itemId: string }
-  | { kind: 'merge'; itemId: string }
-  | { kind: 'history'; itemId: string }
-  | { kind: 'settings' };
 
 export interface BlobTracker {
   track(handle: BlobHandle): BlobHandle;
@@ -87,56 +80,110 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** 中身を捨てる。canvas・入力欄・再生中の物は、要素が残っていても中身が読めないようにしてから外す */
 export function clearEl(node: HTMLElement): void {
-  // 既存の canvas があれば同期的にサイズを 0 にして内容バッファを破棄する
-  const canvases = node.querySelectorAll('canvas');
-  for (let i = 0; i < canvases.length; i++) {
-    const c = canvases[i];
-    if (c) {
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.clearRect(0, 0, c.width, c.height);
-      }
-      c.width = 0;
-      c.height = 0;
-    }
+  for (const c of node.querySelectorAll('canvas')) c.width = c.height = 0;
+  for (const input of node.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) input.value = '';
+  for (const m of node.querySelectorAll<HTMLMediaElement>('audio, video')) {
+    m.pause();
+    m.removeAttribute('src');
+    m.load();
   }
-  // 入力欄・テキストエリアの値を消去
-  const inputs = node.querySelectorAll('input, textarea');
-  for (let i = 0; i < inputs.length; i++) {
-    const inp = inputs[i];
-    if (inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement) {
-      inp.value = '';
-    }
+  for (const img of node.querySelectorAll('img')) img.removeAttribute('src');
+  node.replaceChildren();
+}
+
+/** clearEl に加えて、外した後も参照が残りうる要素から、名前や本文の文字を消す。ロックと終了の時に使う */
+export function wipeEl(node: HTMLElement): void {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (n instanceof Text) n.data = '';
+    else if (n instanceof Element) for (const a of [...n.attributes]) n.removeAttribute(a.name);
   }
-  // メディア要素の再生停止とソース解除
-  const media = node.querySelectorAll('audio, video');
-  for (let i = 0; i < media.length; i++) {
-    const m = media[i];
-    if (m instanceof HTMLMediaElement) {
-      try {
-        m.pause();
-      } catch {
-        // 無視
-      }
-      m.removeAttribute('src');
-      try {
-        m.load();
-      } catch {
-        // 無視
-      }
-    }
-  }
-  const imgs = node.querySelectorAll('img');
-  for (let i = 0; i < imgs.length; i++) {
-    const img = imgs[i];
-    if (img) {
-      img.removeAttribute('src');
-    }
-  }
-  while (node.firstChild) {
-    node.removeChild(node.firstChild);
-  }
+  clearEl(node);
+}
+
+/**
+ * CodeMirror が控えている「いま入力した文字」を消す。閉じた編集欄は、外の物に握られて残ることがある
+ * （例: 開いたままの、ファイルを選ぶ窓）。公開の型には無いので、無くても動くようにする。
+ */
+export function forgetTyping(view: object): void {
+  const input = (view as { inputState?: { insertingText?: string } }).inputState;
+  if (input) input.insertingText = '';
+}
+
+/** アイコンだけのボタン。clickable-icon を付けると、Obsidian とテーマの見た目に合う */
+export function iconButton(host: KinkoHost, icon: string, label: string, onClick?: (ev: MouseEvent) => void): HTMLButtonElement {
+  const btn = el('button', 'kinko-icon-btn clickable-icon');
+  btn.type = 'button';
+  setIconButton(host, btn, icon, label);
+  if (onClick) btn.addEventListener('click', onClick);
+  return btn;
+}
+export function setIconButton(host: KinkoHost, btn: HTMLButtonElement, icon: string, label: string): void {
+  btn.replaceChildren();
+  host.setIcon(btn, icon);
+  btn.setAttribute('aria-label', label);
+}
+export function textButton(label: string, onClick: () => void, cls = ''): HTMLButtonElement {
+  const btn = el('button', `kinko-btn ${cls}`.trim(), label);
+  btn.type = 'button';
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+export function icon(host: KinkoHost, name: string, cls = ''): HTMLElement {
+  const span = el('span', `kinko-ico ${cls}`.trim());
+  host.setIcon(span, name);
+  return span;
+}
+
+/** 詳細側の画面に共通の、1 段の上部バー */
+export interface DetailBar {
+  root: HTMLElement;
+  title: HTMLElement;
+  /** 名前の下の、高さの決まった欄。保存の状態などを、同じ場所に出し続ける */
+  status: HTMLElement;
+  right: HTMLElement;
+}
+export function detailBar(host: KinkoHost, title: string, onBack: () => void): DetailBar {
+  const root = el('header', 'kinko-bar');
+  const wrap = el('div', 'kinko-bar-titles');
+  const titleEl = el('div', 'kinko-bar-title', title);
+  const status = el('div', 'kinko-bar-status');
+  wrap.append(titleEl, status);
+  const right = el('div', 'kinko-bar-right');
+  const back = iconButton(host, 'arrow-left', '一覧へ戻る', onBack);
+  back.classList.add('kinko-back');
+  root.append(back, wrap, right);
+  return { root, title: titleEl, status, right };
+}
+
+/** 一覧・見出しに出す名前。.md は省く（Obsidian と同じ） */
+export const displayName = (item: { name: string; kind: string }): string =>
+  item.kind === 'file' ? item.name.replace(/\.(md|markdown)$/i, '') || item.name : item.name;
+
+/** .md 以外の拡張子。例: PNG */
+export function extensionTag(item: ItemInfo): string {
+  const m = item.kind === 'file' && !isMarkdownItem(item) ? /\.([a-z0-9]{1,5})$/i.exec(item.name) : null;
+  return m ? m[1]!.toUpperCase() : '';
+}
+/** 拡張子を印（extensionTag）で出す所の名前 */
+export const shortName = (item: ItemInfo): string => (extensionTag(item) ? item.name.slice(0, item.name.lastIndexOf('.')) : displayName(item));
+
+export function formatAgo(ms: number, now = Date.now()): string {
+  const min = Math.floor((now - ms) / 60_000);
+  if (min < 1) return 'たった今';
+  if (min < 60) return `${min} 分前`;
+  if (min < 60 * 24) return `${Math.floor(min / 60)} 時間前`;
+  if (min < 60 * 24 * 7) return `${Math.floor(min / 60 / 24)} 日前`;
+  return formatDateTime(ms).slice(0, 10);
+}
+
+/** 自動でロックするまでの目安。例: 操作しないと 5 分、画面を離れると 60 秒でロック */
+export function lockNote(host: KinkoHost): string {
+  const s = host.settings();
+  return `操作しないと ${s.idleMinutes} 分、画面を離れると${s.hideSeconds ? ` ${s.hideSeconds} 秒` : 'すぐ'}でロック`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -210,52 +257,6 @@ export function isVideoMime(mime: string | null, name: string): boolean {
   const m = (mime ?? '').toLowerCase();
   if (m.startsWith('video/')) return true;
   return /\.(mp4|mov|m4v|mkv|ogv)$/.test(name.toLowerCase());
-}
-
-export interface PasswordStrength {
-  level: 0 | 1 | 2 | 4;
-  label: string;
-  hint: string;
-  length: number;
-  acceptable: boolean;
-}
-
-export function evaluatePasswordStrength(pw: string): PasswordStrength {
-  const length = Array.from(pw).length;
-  if (length === 0) {
-    return {
-      level: 0,
-      label: '未入力',
-      hint: '12 文字以上が必要です。無作為に選んだ単語を 6 つ以上並べると覚えやすく強力です。',
-      length: 0,
-      acceptable: false,
-    };
-  }
-  if (length < 12) {
-    return {
-      level: 1,
-      label: '短すぎます（使えません）',
-      hint: '12 文字以上が必要です。無作為に選んだ単語を 6 つ以上並べてください。',
-      length,
-      acceptable: false,
-    };
-  }
-  if (length < 20) {
-    return {
-      level: 2,
-      label: '使えますが、もう少し長くしてください',
-      hint: '20 文字以上が目安です。無作為に選んだ単語を 6 つ以上並べると安心です。',
-      length,
-      acceptable: true,
-    };
-  }
-  return {
-    level: 4,
-    label: '長さは十分です（無作為に選んだ単語の場合）',
-    hint: '無作為に選んだ単語を 6 つ以上並べたものであれば十分な長さです。',
-    length,
-    acceptable: true,
-  };
 }
 
 export function safeDecodeURIComponent(raw: string): string {

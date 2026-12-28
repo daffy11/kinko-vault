@@ -130,7 +130,7 @@ function checkKeyHeader(h: Record<string, unknown>): void {
   if (!isId(h.key_id) || !isId(h.salt) || !isCount(h.epoch_no, 1) || !isCount(h.created_at, 0)) throw bad('鍵のヘッダー');
   if (!Array.isArray(h.supersedes) || !h.supersedes.every(isId)) throw bad('鍵のヘッダー');
   if (h.kdf !== 'argon2id' || !p || typeof p !== 'object') throw new KinkoError('unsupported', '知らない鍵導出方式です。');
-  if (p.v !== 19 || p.p !== 1 || !isCount(p.m_kib, 19456) || p.m_kib > 1048576 || !isCount(p.t, 1) || p.t > 16)
+  if (p.v !== 19 || p.p !== 1 || !isCount(p.m_kib, 19456) || p.m_kib > 262144 || !isCount(p.t, 1) || p.t > 10)
     throw new KinkoError('unsupported', '鍵導出の設定値が、許される範囲の外です。');
 }
 

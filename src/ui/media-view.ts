@@ -2,24 +2,28 @@ import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
 import {
   clearEl,
   createBlobTracker,
+  detailBar,
   el,
   formatBytes,
   formatDateTime,
   getErrorCode,
   getErrorMessage,
+  icon,
+  iconButton,
   isAudioMime,
   isImageMime,
   isPdfMime,
   isVideoMime,
+  textButton,
 } from './types.ts';
 
 export interface MediaViewCallbacks {
-  onOpenMerge(id: Id): void;
-  onOpenHistory(id: Id): void;
-  onExportItem(item: ItemInfo): void;
-  onRenameItem(item: ItemInfo): void;
-  onMoveItem(item: ItemInfo): void;
-  onDeleteItem(item: ItemInfo): void;
+  back(): void;
+  openMerge(id: Id): void;
+  exportItem(item: ItemInfo): void;
+  itemMenu(item: ItemInfo, at: HTMLElement): void;
+  /** ヘッダーにロックのボタンを出せない時だけ渡す */
+  lock: (() => void) | null;
 }
 
 export interface MediaViewHandle {
@@ -55,7 +59,7 @@ export function mountMediaView(
   initialItem: ItemInfo,
   service: KinkoService,
   host: KinkoHost,
-  callbacks: MediaViewCallbacks,
+  on: MediaViewCallbacks,
   getGeneration: () => number,
 ): MediaViewHandle {
   clearEl(container);
@@ -67,61 +71,27 @@ export function mountMediaView(
   const blobs = createBlobTracker();
   const cleanups: Array<() => void> = [];
 
-  const root = el('div', 'kinko-media-view');
-
-  const header = el('div', 'kinko-detail-header');
-  const titleBlock = el('div', 'kinko-detail-title-block');
-  const titleEl = el('h2', 'kinko-detail-title', initialItem.name);
-  const metaEl = el(
-    'span',
-    'kinko-detail-meta',
-    `${initialItem.mime ?? '不明な形式'} ・ ${formatBytes(initialItem.size)}`,
-  );
-  titleBlock.append(titleEl, metaEl);
-
-  const controls = el('div', 'kinko-detail-controls');
-  const historyBtn = el('button', 'kinko-btn kinko-btn-sm', '履歴');
-  historyBtn.type = 'button';
-  historyBtn.addEventListener('click', () => callbacks.onOpenHistory(itemId));
-
-  const exportBtn = el('button', 'kinko-btn kinko-btn-sm', '端末へ書き出す');
-  exportBtn.type = 'button';
-  exportBtn.addEventListener('click', () => callbacks.onExportItem(currentItem));
-
-  const renameBtn = el('button', 'kinko-icon-btn');
-  renameBtn.type = 'button';
-  renameBtn.setAttribute('aria-label', '名前を変更');
-  host.setIcon(renameBtn, 'pencil');
-  renameBtn.addEventListener('click', () => callbacks.onRenameItem(currentItem));
-
-  const moveBtn = el('button', 'kinko-icon-btn');
-  moveBtn.type = 'button';
-  moveBtn.setAttribute('aria-label', '移動');
-  host.setIcon(moveBtn, 'folder-input');
-  moveBtn.addEventListener('click', () => callbacks.onMoveItem(currentItem));
-
-  const deleteBtn = el('button', 'kinko-icon-btn kinko-icon-btn-danger');
-  deleteBtn.type = 'button';
-  deleteBtn.setAttribute('aria-label', '削除');
-  host.setIcon(deleteBtn, 'trash-2');
-  deleteBtn.addEventListener('click', () => callbacks.onDeleteItem(currentItem));
-
-  const iconGroup = el('div', 'kinko-icon-group');
-  iconGroup.append(renameBtn, moveBtn, deleteBtn);
-
-  controls.append(historyBtn, exportBtn, iconGroup);
-  header.append(titleBlock, controls);
-
-  const conflictBanner = el('div', 'kinko-inline-banner kinko-alert-warn');
-  conflictBanner.hidden = !initialItem.conflict;
-  conflictBanner.append(el('span', '', 'この項目には複数の分岐があります。'));
-  const conflictBtn = el('button', 'kinko-btn kinko-btn-sm kinko-btn-primary', '分岐を統合');
-  conflictBtn.type = 'button';
-  conflictBtn.addEventListener('click', () => callbacks.onOpenMerge(itemId));
-  conflictBanner.append(conflictBtn);
-
+  const root = el('div', 'kinko-detail');
+  const bar = detailBar(host, initialItem.name, on.back);
+  /** 拡大・縮小などの操作を置く所。種類ごとに入れ替える */
+  const tools = el('div', 'kinko-tools');
+  const menuBtn = iconButton(host, 'more-horizontal', 'このファイルの操作', () => on.itemMenu(currentItem, menuBtn));
+  bar.right.append(tools, menuBtn);
+  if (on.lock) {
+    const lock = iconButton(host, 'lock', 'ロック', on.lock);
+    lock.classList.add('kinko-only-narrow');
+    bar.right.append(lock);
+  }
+  const conflict = el('div', 'kinko-notice kinko-notice-warn');
+  conflict.append(icon(host, 'git-fork'), el('span', 'kinko-notice-text', '2 つの版に分かれています'), textButton('統合する', () => on.openMerge(itemId)));
+  const describe = (): void => {
+    bar.title.textContent = currentItem.name;
+    bar.status.textContent = `${formatBytes(currentItem.size)} ・ ${formatDateTime(currentItem.modifiedAt)}`;
+    conflict.hidden = !currentItem.conflict;
+  };
+  describe();
   const body = el('div', 'kinko-media-body');
-  root.append(header, conflictBanner, body);
+  root.append(bar.root, conflict, body);
   container.append(root);
 
   function isStale(): boolean {
@@ -130,36 +100,20 @@ export function mountMediaView(
 
   function showPendingOrError(err: unknown): void {
     clearEl(body);
-    const panel = el('div', 'kinko-empty-panel');
-    if (getErrorCode(err) === 'not-arrived') {
-      panel.append(
-        el('h3', 'kinko-empty-title', '同期待ちのファイルです'),
-        el(
-          'p',
-          'kinko-empty-desc',
-          'このファイルのデータはまだこの端末に届いていません。同期が終わってから「再読込」を押してください。',
-        ),
-      );
-      const retryBtn = el('button', 'kinko-btn kinko-btn-primary', '再読込');
-      retryBtn.type = 'button';
-      retryBtn.addEventListener('click', async () => {
-        await service.refresh();
-        if (!isStale()) {
-          startViewer();
-        }
-      });
-      panel.append(retryBtn);
-    } else {
-      panel.append(
-        el('h3', 'kinko-empty-title', 'ファイルを開けませんでした'),
-        el('p', 'kinko-empty-desc', getErrorMessage(err, '読み込みに失敗しました。')),
-      );
-    }
+    tools.replaceChildren();
+    const waiting = getErrorCode(err) === 'not-arrived';
+    const panel = el('div', 'kinko-empty');
+    panel.append(
+      el('div', 'kinko-empty-title', waiting ? '同期を待っています' : '開けませんでした'),
+      el('p', 'kinko-empty-text', waiting ? 'このファイルの内容は、まだこの端末に全部届いていません。' : getErrorMessage(err, '読み込めませんでした。')),
+      textButton('読み直す', () => void service.refresh().then(() => !isStale() && startViewer()), 'mod-cta'),
+    );
     body.append(panel);
   }
 
   function startViewer(): void {
     clearEl(body);
+    tools.replaceChildren();
     blobs.releaseAll();
 
     if (isImageMime(currentItem.mime, currentItem.name)) {
@@ -176,24 +130,21 @@ export function mountMediaView(
   }
 
   function mountImageViewer(): void {
-    const toolbar = el('div', 'kinko-viewer-toolbar');
-    const fitBtn = el('button', 'kinko-btn kinko-btn-sm', '全体表示');
-    fitBtn.type = 'button';
-    const zoomOutBtn = el('button', 'kinko-btn kinko-btn-sm', '−');
-    zoomOutBtn.type = 'button';
-    zoomOutBtn.setAttribute('aria-label', '縮小');
-    const zoomLabel = el('span', 'kinko-zoom-label', '全体');
-    const zoomInBtn = el('button', 'kinko-btn kinko-btn-sm', '＋');
-    zoomInBtn.type = 'button';
-    zoomInBtn.setAttribute('aria-label', '拡大');
-    const actualBtn = el('button', 'kinko-btn kinko-btn-sm', '100%');
-    actualBtn.type = 'button';
-    toolbar.append(fitBtn, zoomOutBtn, zoomLabel, zoomInBtn, actualBtn);
+    const zoomLabel = textButton('全体', () => {
+      tx = ty = 0;
+      setScale(1);
+    });
+    zoomLabel.className = 'kinko-zoom clickable-icon';
+    zoomLabel.setAttribute('aria-label', '実際の大きさで表示');
+    const zoomOutBtn = iconButton(host, 'zoom-out', '縮小');
+    const zoomInBtn = iconButton(host, 'zoom-in', '拡大');
+    const fitBtn = iconButton(host, 'maximize', '全体を表示');
+    tools.append(zoomOutBtn, zoomLabel, zoomInBtn, fitBtn);
 
     const stage = el('div', 'kinko-image-stage');
-    const loading = el('div', 'kinko-empty-inline', '画像を復号しています…');
+    const loading = el('div', 'kinko-empty-line', '画像を開いています…');
     stage.append(loading);
-    body.append(toolbar, stage);
+    body.append(stage);
 
     let fitMode = true;
     let scale = 1;
@@ -226,11 +177,6 @@ export function mountMediaView(
       tx = 0;
       ty = 0;
       applyTransform();
-    });
-    actualBtn.addEventListener('click', () => {
-      tx = 0;
-      ty = 0;
-      setScale(1);
     });
     zoomInBtn.addEventListener('click', () => setScale(fitMode ? 1.25 : scale * 1.25));
     zoomOutBtn.addEventListener('click', () => setScale(fitMode ? 0.8 : scale / 1.25));
@@ -334,20 +280,17 @@ export function mountMediaView(
   }
 
   function mountPdfViewer(): void {
-    const toolbar = el('div', 'kinko-viewer-toolbar');
-    const zoomOutBtn = el('button', 'kinko-btn kinko-btn-sm', '−');
-    zoomOutBtn.type = 'button';
-    zoomOutBtn.setAttribute('aria-label', '縮小');
-    const zoomLabel = el('span', 'kinko-zoom-label', '100%');
-    const zoomInBtn = el('button', 'kinko-btn kinko-btn-sm', '＋');
-    zoomInBtn.type = 'button';
-    zoomInBtn.setAttribute('aria-label', '拡大');
-    const pageInfo = el('span', 'kinko-pdf-pageinfo', '読み込み中…');
-    toolbar.append(zoomOutBtn, zoomLabel, zoomInBtn, pageInfo);
+    const pageInfo = el('span', 'kinko-zoom', '');
+    let page = 1;
+    let total = 0;
+    const showPage = (): void => void (pageInfo.textContent = `${page} / ${total}${zoom === 1 ? '' : ` ・ ${Math.round(zoom * 100)}%`}`);
+    const zoomOutBtn = iconButton(host, 'zoom-out', '縮小');
+    const zoomInBtn = iconButton(host, 'zoom-in', '拡大');
+    tools.append(pageInfo, zoomOutBtn, zoomInBtn);
 
     const scrollArea = el('div', 'kinko-pdf-scroll');
-    scrollArea.append(el('div', 'kinko-empty-inline', 'PDF を読み込んでいます…'));
-    body.append(toolbar, scrollArea);
+    scrollArea.append(el('div', 'kinko-empty-line', 'PDF を開いています…'));
+    body.append(scrollArea);
 
     let pdfDoc: PdfDocumentLike | null = null;
     let observer: IntersectionObserver | null = null;
@@ -522,7 +465,7 @@ export function mountMediaView(
     }
 
     const rerenderVisible = () => {
-      zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+      showPage();
       renderedScale.clear();
       for (const p of visiblePages) {
         void renderPage(p);
@@ -558,8 +501,8 @@ export function mountMediaView(
           return;
         }
         pdfDoc = doc;
-        const total = doc.numPages;
-        pageInfo.textContent = `全 ${total} ページ`;
+        total = doc.numPages;
+        showPage();
         clearEl(scrollArea);
 
         observer = new IntersectionObserver(
@@ -577,8 +520,8 @@ export function mountMediaView(
               }
             }
             if (visiblePages.size > 0) {
-              const minPage = Math.min(...visiblePages);
-              pageInfo.textContent = `${minPage} / ${total} ページ`;
+              page = Math.min(...visiblePages);
+              showPage();
             }
           },
           { root: scrollArea, rootMargin: '120px 0px' },
@@ -609,7 +552,7 @@ export function mountMediaView(
 
   function mountAudioVideoViewer(kind: 'audio' | 'video'): void {
     const stage = el('div', 'kinko-av-stage');
-    stage.append(el('div', 'kinko-empty-inline', 'メディアを復号しています…'));
+    stage.append(el('div', 'kinko-empty-line', '開いています…'));
     body.append(stage);
 
     void service.blobUrl(itemId).then(
@@ -626,12 +569,7 @@ export function mountMediaView(
           mediaEl.playsInline = true;
         }
         mediaEl.src = handle.url;
-        const caption = el(
-          'div',
-          'kinko-av-caption',
-          `${currentItem.name}（${formatBytes(currentItem.size)}）`,
-        );
-        stage.append(mediaEl, caption);
+        stage.append(mediaEl);
       },
       (err) => {
         if (!isStale()) showPendingOrError(err);
@@ -640,30 +578,14 @@ export function mountMediaView(
   }
 
   function mountGenericFileView(): void {
-    const card = el('div', 'kinko-generic-card');
-    const ico = el('div', 'kinko-generic-ico');
-    host.setIcon(ico, 'file');
-    const nameEl = el('h3', 'kinko-generic-name', currentItem.name);
-
-    const dl = el('dl', 'kinko-meta-dl');
-    const addRow = (k: string, v: string) => {
-      dl.append(el('dt', '', k), el('dd', '', v));
-    };
-    addRow('種類', currentItem.mime ?? '不明な形式');
-    addRow('大きさ', formatBytes(currentItem.size));
-    addRow('更新日時', formatDateTime(currentItem.modifiedAt));
-
-    const note = el(
-      'p',
-      'kinko-generic-note',
-      'この種類のファイルは金庫内で直接表示できません。必要に応じて端末へ書き出してください（書き出したファイルは暗号化されていない平文になります）。',
+    const panel = el('div', 'kinko-empty');
+    panel.append(
+      icon(host, 'file', 'kinko-empty-ico'),
+      el('div', 'kinko-empty-title', currentItem.name),
+      el('p', 'kinko-empty-text', 'この種類のファイルは、金庫の中では表示できません。書き出すと、暗号化されていないファイルになります。'),
+      textButton('端末へ書き出す（平文）', () => on.exportItem(currentItem)),
     );
-    const btn = el('button', 'kinko-btn kinko-btn-primary', '端末へ書き出す（平文）');
-    btn.type = 'button';
-    btn.addEventListener('click', () => callbacks.onExportItem(currentItem));
-
-    card.append(ico, nameEl, dl, note, btn);
-    body.append(card);
+    body.append(panel);
   }
 
   startViewer();
@@ -674,10 +596,10 @@ export function mountMediaView(
       if (isStale()) return;
       const latest = service.item(itemId);
       if (!latest) return;
+      const changed = latest.revId !== currentItem.revId && latest.size !== currentItem.size;
       currentItem = latest;
-      titleEl.textContent = latest.name;
-      metaEl.textContent = `${latest.mime ?? '不明な形式'} ・ ${formatBytes(latest.size)}`;
-      conflictBanner.hidden = !latest.conflict;
+      describe();
+      if (changed) startViewer();
     },
     destroy() {
       destroyed = true;

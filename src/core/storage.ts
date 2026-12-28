@@ -25,6 +25,23 @@ export interface LocalData {
   epochNo: number;
   /** 項目ごとに、これまでに見た版ベクトルの最大値 */
   seen: Record<string, Record<string, number>>;
+  /** 前に開けた鍵ファイル（key_id → 中身の SHA-256）。壊れたのか、パスワードが違うのかを見分ける */
+  keys?: Record<string, string>;
+  /** 利用者が「偽物として無視する」とした鍵ファイル */
+  ignored?: string[];
+  /** 保存できないままロックした時の、書きかけ。その世代の鍵で暗号化してある */
+  drafts?: Draft[];
+}
+export interface Draft {
+  epochId: string;
+  /** まだ 1 度も保存していないノートは null */
+  itemId: string | null;
+  baseRevId?: string;
+  /** 新しいノートの名前。本文と同じく暗号化してある */
+  name?: string;
+  parentId?: string | null;
+  sealed: string;
+  at: number;
 }
 
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);

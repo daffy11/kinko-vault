@@ -52,7 +52,10 @@ export interface Warning {
     | 'incomplete-epoch' // 主鍵の作り直し後、まだ全部届いていない
     | 'newer-epoch' // もっと新しい世代の鍵がある（古いパスワードで開いた）
     | 'old-epoch-changes' // 前の世代に、取り込んでいない版がある
-    | 'old-epoch-present'; // 前の世代がまだ残っている
+    | 'old-epoch-present' // 前の世代がまだ残っている
+    | 'two-passwords' // 2 台で別々にパスワードを変え、両方が使える
+    | 'damaged-key' // 鍵ファイルの控えが壊れている
+    | 'unknown-epoch'; // 前の世代と確かめられない世代がある（鍵が未着の新しい世代かもしれない）
   message: string;
   count: number;
 }
@@ -61,7 +64,12 @@ export type VaultEvent =
   | { type: 'phase'; phase: VaultPhase }
   | { type: 'items' }
   | { type: 'warnings' }
+  /** 解除した時に、退避してあった書きかけを保存した */
+  | { type: 'drafts'; saved: number; left: number }
   | { type: 'progress'; label: string; done: number; total: number | null };
+
+/** 退避する書きかけの、保存先。まだ 1 度も保存していないノートは、名前と場所 */
+export type DraftTarget = { id: Id; baseRevId: Id } | { name: string; parentId: Id | null };
 
 export interface SearchHit {
   itemId: Id;
@@ -71,6 +79,14 @@ export interface SearchHit {
   excerpt: string | null;
   /** 飛び飛びの一致や、打ち間違いを補った一致 */
   fuzzy: boolean;
+  /** 画面に出す文（名前・場所・抜粋）の、当たった所。強調に使う */
+  marks(text: string): Range[];
+}
+/** 文の中の [始まり, 終わり) */
+export type Range = [number, number];
+export interface TagInfo {
+  name: string;
+  ids: Id[];
 }
 
 export interface BlobHandle {
@@ -99,6 +115,10 @@ export interface KinkoService {
 
   create(password: string): Promise<void>;
   unlock(password: string): Promise<void>;
+  /** この端末で前に開いた金庫のファイルが、見当たらない（phase が absent の時だけ） */
+  missing(): boolean;
+  /** 保存できない書きかけを、暗号化してこの端末に退避する。次に解除した時に、自動で保存する */
+  stash(to: DraftTarget, data: Uint8Array): Promise<void>;
   /** 同期的に終わる。鍵・一覧・Blob URL を捨て、phase イベントを同期的に送る。 */
   lock(): void;
 
@@ -133,34 +153,82 @@ export interface KinkoService {
   resolve(
     id: Id,
     how: { keep: Id } | { text: string } | { both: true },
+    /** 利用者に見せた版の revId。これだけを置き換え、ほかの先端は分岐のまま残す */
+    shown: Id[],
   ): Promise<void>;
 
   /**
-   * 名前・フォルダー・本文から探す。空白で区切った語を全部含む項目を、近い順に返す。
+   * 名前・フォルダー・本文から、近い順に探す。書き方の揺れ・読みがな・話し言葉・打ち間違いを補う（決まりは search.ts の先頭）。
    * 索引はメモリにだけ作り、lock() で捨てる。本文を読み終わるまでは、途中の結果と残りの件数を onPartial へ渡す。
    */
   search(query: string, signal?: AbortSignal, onPartial?: (hits: SearchHit[], left: number) => void): Promise<SearchHit[]>;
+  /** 本文に書いた #タグ。まだ読んでいない本文を読んでから返す */
+  tags(signal?: AbortSignal): Promise<TagInfo[]>;
   /** 同期で届いた変更を読み直す */
   refresh(): Promise<void>;
 
   changePassword(current: string, next: string): Promise<void>;
   /** 主鍵を作り直し、全項目を暗号化し直す */
   reencryptAll(current: string, next: string): Promise<void>;
-  /** 前の世代にだけある版を取り込む。戻り値は取り込んだ件数 */
+  /** 前の世代にだけある変更。取り込む前に、利用者へ見せる */
+  oldChanges(): Promise<{ name: string; kind: ItemInfo['kind']; deleted: boolean; modifiedAt: number; exists: boolean }[]>;
+  /** それを取り込む。本物とは限らないので、今ある項目は置き換えず、分岐にする。戻り値は取り込んだ件数 */
   importOldEpoch(): Promise<number>;
+  /** 新しい世代の鍵ファイルを、偽物として無視し、今の世代に書けるようにする */
+  ignoreNewer(): Promise<void>;
   /** 「前より古い・消えている」の警告を、承知のうえで消す */
   dismissRollback(): void;
-  /** 前の世代を消す */
-  removeOldEpochs(): Promise<void>;
+  /** 前の世代と確かめられた物だけを消す。取り込んでいない変更がある時は、discard を渡さない限り消さない */
+  removeOldEpochs(opts?: { discard?: boolean }): Promise<void>;
+}
+
+/** 操作の一覧の 1 行。'line' は区切り線 */
+export type MenuEntry =
+  | 'line'
+  | { title: string; icon: string; tone?: 'warn' | 'danger'; checked?: boolean; disabled?: boolean; run?(): void };
+
+/** コピーした値のゆくえ。cleared: 消した / changed: 別の物がコピーされたので触れていない / failed: 消せなかった */
+export type CopyEnd = 'cleared' | 'changed' | 'failed';
+
+/** 本文の編集欄。Obsidian の部品（src/obsidian-editor.ts）か、自前の物（src/ui/own-editor.ts） */
+export interface NoteEditor {
+  getText(): string;
+  /** 同期で届いた本文に差し替える。onChange は呼ばない */
+  setText(text: string): void;
+  focus(): void;
+  /** 閲覧に切り替えて、隠れた時。Obsidian の編集の命令が、隠れた本文に効かないようにする */
+  rest(): void;
+  /** 書いている行を、見える所へ送る */
+  reveal(): void;
+  insertSecret(): void;
+  destroy(): void;
+}
+export interface EditorOptions {
+  text: string;
+  markdown: boolean;
+  onChange(): void;
+  onSave(): void;
+  onToggleMode(): void;
+  /** [[名前]] と埋め込みを開く */
+  openLink(target: string): void;
+  openTag(tag: string): void;
+  /** 埋め込みの中身を el に描き、片付ける関数を返す。金庫に無ければ null */
+  embed(target: string): { name: string; render(el: HTMLElement): () => void } | null;
+  /** [[ の候補に出す名前 */
+  linkNames(): string[];
+  /** 貼り付け・ドロップされたファイルを金庫へ入れ、埋め込みに使う名前を返す */
+  importFiles(files: File[]): Promise<string[]>;
 }
 
 /** 画面が外の世界に頼む物。Obsidian 版は src/main.ts、確認用の版は dev/harness が用意する。 */
 export interface KinkoHost {
   mobile: boolean;
-  /** 短い知らせ */
+  /** 設定の値。画面の説明に使う */
+  settings(): { idleMinutes: number; hideSeconds: number; retentionDays: number };
+  /** 短い知らせ。項目の名前や中身を入れないこと */
   notice(message: string): void;
-  /** 値をコピーし、一定時間後とロック時に消す。戻り値は消すまでの秒数（0 は自動で消さない） */
-  copySecret(text: string): Promise<number>;
+  /** 値をコピーする。seconds は自動で消すまでの秒数（0 は自動で消さない）、end は消した結果 */
+  copySecret(text: string): Promise<{ seconds: number; end: Promise<CopyEnd> }>;
   /** 平文のまま端末へ書き出す。呼ぶ前の確認は画面側で行う。 */
   exportFile(name: string, mime: string, data: Uint8Array): Promise<void>;
   /** 外部リンクを開く。http / https / mailto だけ渡すこと。 */
@@ -169,16 +237,34 @@ export interface KinkoHost {
   loadPdfJs(): Promise<unknown>;
   /** Obsidian のアイコン（lucide 名）を要素に入れる */
   setIcon(el: HTMLElement, icon: string): void;
+  /** 操作の一覧を出す。スマホは下から、PC は押した所に出る */
+  menu(at: MouseEvent | HTMLElement, entries: MenuEntry[]): void;
+  /** 打って絞り込む選択。選ばずに閉じたら undefined */
+  pick<T>(placeholder: string, options: { label: string; icon: string; value: T }[]): Promise<T | undefined>;
+  /** menu と pick を、同期的に閉じる。ロックした時と、背面へ回った時に呼ぶ */
+  closePopups(): void;
+  /** 画面の上のヘッダーに、ロックのボタンを出す（null で消す）。ヘッダーが無い時は false を返すので、画面側で出す */
+  showLock(onLock: (() => void) | null): boolean;
+  /** Obsidian の編集欄を作る。使えない版では null。画面側は自前の編集欄に切り替える */
+  createEditor(parent: HTMLElement, options: EditorOptions): NoteEditor | null;
 }
+
+/** コマンドパレットやホットキーから呼ぶ操作 */
+export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'toggle-mode' | 'insert-secret' | 'save';
 
 /** src/ui/index.ts が公開する関数の型 */
 export interface KinkoUi {
-  /** 未保存の編集を保存する。ロックの直前に呼ばれる。 */
-  flush(): Promise<void>;
+  /**
+   * 未保存の編集を保存する。ロックの直前に呼ばれる。
+   * orStash を付けると、保存できない時は暗号化して端末に退避する（自動ロック用。必ずロックできるように）。
+   */
+  flush(orStash?: boolean): Promise<void>;
   /** true で中身を即座に覆う（アプリが背面へ回った時）。同期的に終わること。 */
   cover(on: boolean): void;
   /** 特定の項目を開く */
   open(id: Id): void;
+  /** いまの画面で使える操作 */
+  commands(): Partial<Record<UiCommand, () => void>>;
   destroy(): void;
 }
 export type MountKinko = (root: HTMLElement, service: KinkoService, host: KinkoHost) => KinkoUi;

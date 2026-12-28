@@ -1,4 +1,4 @@
-import type { KinkoHost, KinkoService, KinkoUi } from '../../src/core/api.ts';
+import type { CopyEnd, KinkoHost, KinkoService, KinkoUi, MenuEntry } from '../../src/core/api.ts';
 import type { KdfParams } from '../../src/core/crypto.ts';
 import { sodiumKdf } from '../../src/core/kdf.ts';
 import { createKinkoService } from '../../src/core/service.ts';
@@ -59,9 +59,12 @@ interface HarnessController {
   getLastNotice(): string;
   getAllNotices(): string[];
   clearNotices(): void;
+  closePopups(): void;
   getLastExternalUrl(): string;
   getLastExport(): { name: string; mime: string; size: number } | null;
   getClipboardText(): string;
+  /** 時間が過ぎて、コピーした値が消えた事にする */
+  endClipboard(result: CopyEnd): void;
   pushRemoteEdit(itemName: string, newText: string): Promise<void>;
   runReencryptAndOldEpochScenario(): Promise<void>;
   triggerRollbackScenario(): Promise<void>;
@@ -107,19 +110,106 @@ async function boot(): Promise<void> {
   }
 
   let pdfjsCache: unknown = null;
+  let endCopy: ((result: CopyEnd) => void) | null = null;
+  const popups = new Set<HTMLElement>();
+  const closePopups = (): void => {
+    for (const p of popups) p.remove();
+    popups.clear();
+  };
+  function popup(cls: string): HTMLElement {
+    closePopups();
+    const box = document.createElement('div');
+    box.className = cls;
+    popups.add(box);
+    document.body.append(box);
+    return box;
+  }
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (popups.size && ![...popups].some((p) => p.contains(e.target as Node))) closePopups();
+    },
+    true,
+  );
+  function menu(at: MouseEvent | HTMLElement, entries: MenuEntry[]): void {
+    const box = popup('menu');
+    for (const e of entries) {
+      const row = document.createElement('div');
+      box.append(row);
+      if (e === 'line') {
+        row.className = 'menu-separator';
+        continue;
+      }
+      row.className = `menu-item tappable${e.tone === 'danger' ? ' is-warning' : ''}${e.disabled ? ' is-disabled' : ''}`;
+      const icon = document.createElement('div');
+      icon.className = 'menu-item-icon';
+      setHarnessIcon(icon, e.icon);
+      const title = document.createElement('div');
+      title.className = 'menu-item-title';
+      title.textContent = e.title;
+      row.append(icon, title);
+      if (e.checked) {
+        const check = document.createElement('div');
+        check.className = 'menu-item-icon mod-checked';
+        setHarnessIcon(check, 'check');
+        row.append(check);
+      }
+      if (!e.disabled)
+        row.addEventListener('click', () => {
+          closePopups();
+          e.run?.();
+        });
+    }
+    const r = at instanceof MouseEvent ? { right: at.clientX + box.offsetWidth, bottom: at.clientY } : at.getBoundingClientRect();
+    box.style.left = `${Math.max(4, r.right - box.offsetWidth)}px`;
+    box.style.top = `${Math.max(4, Math.min(r.bottom + 2, innerHeight - box.offsetHeight - 4))}px`;
+  }
+
   const host: KinkoHost = {
     mobile,
+    settings: () => ({ idleMinutes: 5, hideSeconds: 60, retentionDays: 30 }),
     notice: showToast,
-    async copySecret(text: string): Promise<number> {
+    async copySecret(text) {
       clipboardText = text;
-      // iPhone (mobile) は自動消去できないため 0 を返す仕様を再現
-      if (mobile) return 0;
-      const secs = 30;
-      window.setTimeout(() => {
-        if (clipboardText === text) clipboardText = '';
-      }, secs * 1000);
-      return secs;
+      endCopy?.('changed');
+      const end = new Promise<CopyEnd>((done) => (endCopy = done));
+      return { seconds: mobile ? 0 : 30, end };
     },
+    menu,
+    pick: (placeholder, options) =>
+      new Promise((done) => {
+        const box = popup('prompt');
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = placeholder;
+        box.append(input);
+        for (const o of options) {
+          const row = document.createElement('div');
+          row.className = 'suggestion-item';
+          row.textContent = o.label;
+          row.addEventListener('click', () => {
+            closePopups();
+            done(o.value);
+          });
+          box.append(row);
+        }
+      }),
+    closePopups,
+    showLock(onLock) {
+      const actions = document.querySelector('.view-actions');
+      if (!actions) return false;
+      actions.replaceChildren();
+      if (onLock) {
+        const b = document.createElement('button');
+        b.className = 'clickable-icon view-action';
+        b.setAttribute('aria-label', '金庫をロック');
+        setHarnessIcon(b, 'lock');
+        b.addEventListener('click', onLock);
+        actions.append(b);
+      }
+      return true;
+    },
+    createEditor: () => null,
     async exportFile(name: string, mime: string, data: Uint8Array): Promise<void> {
       lastExport = { name, mime, size: data.byteLength };
     },
@@ -148,7 +238,12 @@ async function boot(): Promise<void> {
 
   const enc = new TextEncoder();
 
-  if (scenario === 'absent') {
+  if (scenario === 'missing') {
+    await devA.service.create(DEMO_PW);
+    devA.service.lock();
+    devA.storage.files.clear();
+    await devA.service.refresh();
+  } else if (scenario === 'absent') {
     // そのまま未作成状態
   } else {
     // 実中核で金庫を作成し、各種データを構築する
@@ -196,7 +291,7 @@ async function boot(): Promise<void> {
       const richMarkdown = [
         '# アカウントと秘密メモ',
         '',
-        '関連ノート: [[移行チェックリスト.md]] ／ [公式サイト](https://example.org)',
+        '#銀行 #認証 関連ノート: [[移行チェックリスト]] ／ [公式サイト](https://example.org)',
         '',
         '## 認証情報（secret ブロック）',
         '',
@@ -346,17 +441,23 @@ async function boot(): Promise<void> {
       return true;
     },
     openSettings(): void {
-      const btn = document.querySelector<HTMLButtonElement>('.kinko-settings-btn');
-      btn?.click();
+      document.querySelector<HTMLElement>('.kinko-more')?.click();
+      [...document.querySelectorAll<HTMLElement>('.menu-item')].find((m) => m.textContent?.startsWith('金庫の設定'))?.click();
     },
     getLastNotice: () => lastNotice,
     getAllNotices: () => allNotices.slice(),
     clearNotices: () => {
       allNotices.length = 0;
     },
+    closePopups,
     getLastExternalUrl: () => lastExternalUrl,
     getLastExport: () => lastExport,
     getClipboardText: () => clipboardText,
+    endClipboard(result) {
+      if (result === 'cleared') clipboardText = '';
+      endCopy?.(result);
+      endCopy = null;
+    },
     async pushRemoteEdit(itemName: string, newText: string): Promise<void> {
       if (!devB) throw new Error('devB が初期化されていません');
       syncMissingFiles(devA.storage, devB.storage);

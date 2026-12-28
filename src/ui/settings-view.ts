@@ -1,6 +1,8 @@
+// 金庫の設定: 警告・パスワードの変更・全部の暗号化し直し・前の世代の片付け。
 import type { KinkoHost, KinkoService, Warning } from '../core/api.ts';
 import type { ModalController } from './modal.ts';
-import { clearEl, el, evaluatePasswordStrength, getErrorMessage } from './types.ts';
+import { newPasswordFields, passwordField } from './password-fields.ts';
+import { clearEl, detailBar, el, formatDateTime, getErrorMessage, icon, lockNote, textButton } from './types.ts';
 
 export interface SettingsViewHandle {
   refreshWarnings(): void;
@@ -8,13 +10,16 @@ export interface SettingsViewHandle {
   destroy(): void;
 }
 
-const WARNING_KIND_LABELS: Record<Warning['kind'], string> = {
-  rollback: 'ロールバック検知',
+const LABELS: Record<Warning['kind'], string> = {
+  rollback: '前より古い',
   unreadable: '読めないファイル',
-  'incomplete-epoch': '世代の同期未完了',
-  'newer-epoch': '新しい世代の鍵あり',
-  'old-epoch-changes': '前の世代に未取り込み変更',
-  'old-epoch-present': '前の世代が残存',
+  'incomplete-epoch': '同期の途中',
+  'newer-epoch': '新しい世代の鍵',
+  'old-epoch-changes': '前の世代の変更',
+  'old-epoch-present': '前の世代が残っている',
+  'unknown-epoch': '確かめられない世代',
+  'two-passwords': 'パスワードが 2 つ',
+  'damaged-key': '壊れた鍵ファイル',
 };
 
 export function mountSettingsView(
@@ -28,411 +33,229 @@ export function mountSettingsView(
   clearEl(container);
   let destroyed = false;
   const startGen = getGeneration();
+  const isStale = (): boolean => destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
 
-  const root = el('div', 'kinko-subview');
-
-  const header = el('div', 'kinko-detail-header');
-  const titleBlock = el('div', 'kinko-detail-title-block');
-  titleBlock.append(
-    el('h2', 'kinko-detail-title', '金庫の設定と安全管理'),
-    el('span', 'kinko-detail-meta', '警告の確認・パスワード変更・全再暗号化・前の世代の管理'),
-  );
-  const closeBtn = el('button', 'kinko-btn kinko-btn-sm', '閉じる');
-  closeBtn.type = 'button';
-  closeBtn.addEventListener('click', onClose);
-  header.append(titleBlock, closeBtn);
-
-  const body = el('div', 'kinko-subview-body kinko-settings-body');
-
-  // 1. 警告の一覧セクション
-  const warnSection = el('section', 'kinko-card');
-  warnSection.append(el('h3', 'kinko-card-title', '警告の一覧'));
-  const warnList = el('div', 'kinko-warn-list');
-  warnSection.append(warnList);
-
-  // 2. パスワード変更セクション
-  const pwSection = el('section', 'kinko-card');
-  pwSection.append(
-    el('h3', 'kinko-card-title', 'パスワードの変更'),
-    el(
-      'p',
-      'kinko-field-note',
-      '主鍵はそのままで、鍵ファイルだけを新しいパスワードで包み直します。普段のパスワード変更にはこちらを使います。',
-    ),
-  );
-  const pwForm = buildPasswordChangeForm(service, host, () => isStale());
-  pwSection.append(pwForm);
-
-  // 3. 全再暗号化（漏えい時）セクション
-  const reencSection = el('section', 'kinko-card');
-  reencSection.append(
-    el('h3', 'kinko-card-title', '全再暗号化（漏えい時の主鍵作り直し）'),
-    el(
-      'div',
-      'kinko-alert kinko-alert-warn',
-      'パスワードや鍵ファイルが漏えいした疑いがあるときに使う操作です。新しい世代の主鍵を作り、金庫内の全項目を暗号化し直します。項目数が多い場合は時間がかかります。',
-    ),
-  );
-
-  const progressWrap = el('div', 'kinko-progress-box');
-  progressWrap.hidden = true;
-  const progressLabelEl = el('div', 'kinko-progress-label', '準備中…');
-  const progressTrack = el('div', 'kinko-progress-track');
-  const progressBar = el('div', 'kinko-progress-bar');
-  progressTrack.append(progressBar);
-  const progressCountEl = el('div', 'kinko-progress-count', '');
-  progressWrap.append(progressLabelEl, progressTrack, progressCountEl);
-
-  const postReencGuide = el('div', 'kinko-alert kinko-alert-ok');
-  postReencGuide.hidden = true;
-  postReencGuide.textContent =
-    '全再暗号化が完了しました。他の端末の同期がすべて終わるまでは前の世代を残し、前の世代に後から届いた変更があれば下の「前の世代を取り込む」で確認してください。全端末の切り替えが終わったら「前の世代を削除」で整理できます。';
-
-  const reencForm = buildReencryptForm(
-    service,
-    host,
-    () => isStale(),
-    (active) => {
-      progressWrap.hidden = !active;
-      if (active) {
-        progressLabelEl.textContent = '新しい主鍵を準備しています…';
-        progressBar.style.width = '0%';
-        progressCountEl.textContent = '';
-      }
-    },
-    () => {
-      postReencGuide.hidden = false;
-      renderWarnings();
-    },
-  );
-  reencSection.append(reencForm, progressWrap, postReencGuide);
-
-  // 4. 前の世代の取り込みと削除セクション
-  const epochSection = el('section', 'kinko-card');
-  epochSection.append(
-    el('h3', 'kinko-card-title', '前の世代の扱い'),
-    el(
-      'p',
-      'kinko-field-note',
-      '全再暗号化のあと、まだ旧世代へ同期していた他端末の変更を取り込むか、すべての同期完了後に不要な前の世代を削除します。鍵漏えい後に作られた偽の版が紛れ込まないよう、自動で取り込まれません。',
-    ),
-  );
-  const epochActions = el('div', 'kinko-btn-row');
-  const importOldBtn = el('button', 'kinko-btn', '前の世代を取り込む');
-  importOldBtn.type = 'button';
-  const removeOldBtn = el('button', 'kinko-btn kinko-btn-danger', '前の世代を削除');
-  removeOldBtn.type = 'button';
-  const epochStatus = el('div', 'kinko-field-note', '実行結果がここに表示されます。');
-
-  importOldBtn.addEventListener('click', async () => {
-    if (isStale()) return;
-    importOldBtn.disabled = true;
-    epochStatus.textContent = '前の世代を確認しています…';
-    try {
-      const count = await service.importOldEpoch();
-      if (isStale()) return;
-      const msg =
-        count > 0
-          ? `前の世代から ${count} 件の版を取り込みました。分岐が生じた項目は一覧から確認してください。`
-          : '前の世代に未取り込みの版はありませんでした。';
-      epochStatus.textContent = msg;
-      host.notice(msg);
-      renderWarnings();
-    } catch (err) {
-      if (isStale()) return;
-      const msg = getErrorMessage(err, '前の世代の取り込みに失敗しました。');
-      epochStatus.textContent = msg;
-      host.notice(msg);
-    } finally {
-      if (!isStale()) importOldBtn.disabled = false;
-    }
-  });
-
-  removeOldBtn.addEventListener('click', async () => {
-    if (isStale()) return;
-    const ok = await modal.confirm({
-      title: '前の世代を削除',
-      message: '前の世代の暗号化ファイルをすべて削除します。よろしいですか？',
-      warning:
-        'まだ新しい世代へ切り替わっていない端末がある場合は、先にすべての端末を同期してから削除してください。この操作は取り消せません。',
-      confirmLabel: '前の世代を削除する',
-      danger: true,
-    });
-    if (!ok || isStale()) return;
-    removeOldBtn.disabled = true;
-    epochStatus.textContent = '前の世代を削除しています…';
-    try {
-      await service.removeOldEpochs();
-      if (isStale()) return;
-      epochStatus.textContent = '前の世代を削除しました。';
-      host.notice('前の世代を削除しました。');
-      renderWarnings();
-    } catch (err) {
-      if (isStale()) return;
-      const msg = getErrorMessage(err, '前の世代の削除に失敗しました。');
-      epochStatus.textContent = msg;
-      host.notice(msg);
-    } finally {
-      if (!isStale()) removeOldBtn.disabled = false;
-    }
-  });
-
-  epochActions.append(importOldBtn, removeOldBtn);
-  epochSection.append(epochActions, epochStatus);
-
-  body.append(warnSection, pwSection, reencSection, epochSection);
-  root.append(header, body);
+  const root = el('div', 'kinko-detail');
+  const bar = detailBar(host, '金庫の設定', onClose);
+  bar.status.textContent = lockNote(host);
+  const body = el('div', 'kinko-sub');
+  root.append(bar.root, body);
   container.append(root);
 
-  function isStale(): boolean {
-    return destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
+  const section = (title: string, text: string): HTMLElement => {
+    const s = el('section', 'kinko-card');
+    s.append(el('h3', 'kinko-card-title', title), el('p', 'kinko-card-text', text));
+    body.append(s);
+    return s;
+  };
+  const result = (): { root: HTMLElement; say(text: string, state?: 'ok' | 'bad'): void } => {
+    const r = el('div', 'kinko-field-note');
+    r.setAttribute('role', 'status');
+    return { root: r, say: (text, state) => ((r.textContent = text), (r.dataset.state = state ?? '')) };
+  };
+  /** ボタンを押せなくして動かし、失敗したら欄に出す */
+  async function act(button: HTMLButtonElement, out: ReturnType<typeof result>, wait: string, run: () => Promise<string>): Promise<void> {
+    if (isStale() || button.disabled) return;
+    button.disabled = true;
+    out.say(wait);
+    try {
+      const done = await run();
+      if (!isStale()) out.say(done, 'ok');
+    } catch (e) {
+      if (!isStale()) out.say(getErrorMessage(e), 'bad');
+    } finally {
+      if (!isStale()) button.disabled = false;
+    }
   }
+
+  // ---- 警告 ----
+
+  const warnings = el('section', 'kinko-card');
+  body.append(warnings);
+  const warnOut = result();
 
   function renderWarnings(): void {
     if (isStale()) return;
-    clearEl(warnList);
     const list = service.warnings();
-    if (list.length === 0) {
-      warnList.append(el('div', 'kinko-empty-inline', '現在、警告はありません。'));
-      return;
-    }
-
+    warnings.replaceChildren(el('h3', 'kinko-card-title', list.length ? `警告（${list.length} 件）` : '警告'));
+    if (!list.length) warnings.append(el('p', 'kinko-card-text', '警告はありません。'));
     for (const w of list) {
-      const item = el('div', 'kinko-warn-item');
-      const head = el('div', 'kinko-warn-item-head');
-      const kindLabel = WARNING_KIND_LABELS[w.kind] ?? w.kind;
-      head.append(el('span', 'kinko-badge kinko-badge-warn', kindLabel));
-      if (w.count > 0) {
-        head.append(el('span', 'kinko-badge kinko-badge-muted', `${w.count} 件`));
-      }
-      const msg = el('p', 'kinko-warn-msg', w.message);
-      item.append(head, msg);
-
-      if (w.kind === 'rollback') {
-        const dismissBtn = el('button', 'kinko-btn kinko-btn-sm', '承知した（この警告を消す）');
-        dismissBtn.type = 'button';
-        dismissBtn.addEventListener('click', () => {
-          if (isStale()) return;
-          try {
-            service.dismissRollback();
-            host.notice('ロールバックの警告を消しました。');
-            renderWarnings();
-          } catch (err) {
-            host.notice(getErrorMessage(err, '警告を消せませんでした。'));
-          }
-        });
-        item.append(dismissBtn);
-      }
-
-      warnList.append(item);
+      const box = el('div', 'kinko-callout kinko-callout-warn');
+      const texts = el('div');
+      texts.append(el('div', 'kinko-callout-title', LABELS[w.kind]), el('div', '', w.message));
+      box.append(icon(host, 'alert-triangle'), texts);
+      const action = actions[w.kind];
+      if (action) texts.append(textButton(action.label, () => void action.run()));
+      warnings.append(box);
     }
+    warnings.append(warnOut.root);
+  }
+  const actions: Partial<Record<Warning['kind'], { label: string; run(): Promise<void> }>> = {
+    rollback: {
+      label: '承知した（警告を消す）',
+      async run() {
+        const ok = await modal.confirm({
+          title: '古い内容を承知する',
+          message: '同期が終わっていて、心当たりがある時だけ進んでください。いまの内容を、この端末の新しい基準にします。',
+          confirmLabel: '承知した',
+        });
+        if (!ok || isStale()) return;
+        service.dismissRollback();
+        renderWarnings();
+      },
+    },
+    'newer-epoch': {
+      label: '心当たりが無いので、この端末では無視する',
+      async run() {
+        const ok = await modal.confirm({
+          title: '新しい世代の鍵を無視する',
+          message: 'ほかの端末で「全部を暗号化し直す」を行っていない時だけ、進んでください。行っていた時に無視すると、変更が 2 つの世代に分かれます。',
+          warning: '心当たりが無いのに鍵のファイルが増えている時は、同期先のフォルダーに、ほかの人が書き込める状態かもしれません。共有の設定を確かめてください。',
+          confirmLabel: '無視する',
+          danger: true,
+        });
+        if (!ok || isStale()) return;
+        await service.ignoreNewer().catch((e: unknown) => warnOut.say(getErrorMessage(e), 'bad'));
+        renderWarnings();
+      },
+    },
+  };
+
+  // ---- パスワードの変更 ----
+
+  {
+    const s = section('パスワードを変える', '鍵のファイルだけを、新しいパスワードで包み直します。すぐに終わります。古いパスワードと、前にコピーされた鍵のファイルの両方を知っている人は防げません。その時は、下の「全部を暗号化し直す」を使ってください。');
+    const form = el('form', 'kinko-form');
+    const now = passwordField(host, '現在のパスワード', 'current-password');
+    const next = newPasswordFields(host);
+    const go = el('button', 'kinko-btn mod-cta', 'パスワードを変える');
+    go.type = 'submit';
+    const out = result();
+    const update = (): void => void (go.disabled = !now.input.value || !next.ready());
+    now.input.addEventListener('input', update);
+    next.onChange(update);
+    update();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (go.disabled) return;
+      const [a, b] = [now.take(), next.take()];
+      go.disabled = false;
+      void act(go, out, '新しい鍵を作っています…', async () => {
+        await service.changePassword(a, b);
+        return 'パスワードを変えました。ほかの端末でも、次から新しいパスワードで開きます。';
+      }).then(() => !isStale() && update());
+    });
+    form.append(now.root, next.root, go, out.root);
+    s.append(form);
+  }
+
+  // ---- 全部の暗号化し直し ----
+
+  const progress = el('div', 'kinko-progress');
+  const progressText = el('div', 'kinko-field-note');
+  const track = el('div', 'kinko-progress-track');
+  const fill = el('div', 'kinko-progress-fill');
+  track.append(fill);
+  progress.append(progressText, track);
+  progress.hidden = true;
+  {
+    const s = section('全部を暗号化し直す', 'パスワードや鍵が漏れたかもしれない時に使います。主鍵を作り直し、全項目を暗号化し直します。ごみ箱と版の履歴は、新しい世代へ引き継ぎません。');
+    const form = el('form', 'kinko-form');
+    const now = passwordField(host, '現在のパスワード', 'current-password');
+    const next = newPasswordFields(host);
+    const ack = el('label', 'kinko-check-row');
+    const box = el('input');
+    box.type = 'checkbox';
+    ack.append(box, el('span', '', '全部の端末の同期が終わっていて、ごみ箱と履歴が引き継がれないことを承知しました'));
+    const go = el('button', 'kinko-btn mod-warning', '全部を暗号化し直す');
+    go.type = 'submit';
+    const out = result();
+    const update = (): void => void (go.disabled = !now.input.value || !next.ready() || !box.checked);
+    now.input.addEventListener('input', update);
+    box.addEventListener('change', update);
+    next.onChange(update);
+    update();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (go.disabled) return;
+      const [a, b] = [now.take(), next.take()];
+      go.disabled = box.checked = false;
+      progress.hidden = false;
+      progressText.textContent = '新しい主鍵を作っています…';
+      fill.style.width = '0';
+      void act(go, out, '', async () => {
+        try {
+          await service.reencryptAll(a, b);
+        } finally {
+          progress.hidden = true;
+        }
+        return '終わりました。ほかの端末の同期が全部終わるまでは、前の世代を残しておいてください。';
+      }).then(() => {
+        if (isStale()) return;
+        update();
+        renderWarnings();
+      });
+    });
+    form.append(now.root, next.root, ack, go, progress, out.root);
+    s.append(form);
+  }
+
+  // ---- 前の世代 ----
+
+  {
+    const s = section('前の世代の片付け', '暗号化し直した後に、ほかの端末から前の世代へ届いた変更を取り込みます。漏れた鍵で作られた偽物かもしれないので、自動では取り込まず、今ある項目は置き換えません（分岐として並べます）。');
+    const out = result();
+    const row = el('div', 'kinko-btn-row');
+    const take = textButton('届いた変更を見る', () =>
+      act(take, out, '前の世代を確かめています…', async () => {
+        const found = await service.oldChanges();
+        if (!found.length) return '取り込んでいない変更はありません。';
+        const lines = found.slice(0, 12).map((c) => `・${c.name}（${c.deleted ? '削除' : c.exists ? '変更' : '追加'}、${formatDateTime(c.modifiedAt)}）`);
+        if (found.length > 12) lines.push(`・ほか ${found.length - 12} 件`);
+        const ok = await modal.confirm({
+          title: `${found.length} 件の変更を取り込む`,
+          message: lines.join('\n'),
+          warning: '自分で行った変更だけなら、取り込んでください。覚えの無い物があれば、取り込まないでください。',
+          confirmLabel: '取り込む',
+        });
+        if (!ok) return '取り込みませんでした。';
+        const n = await service.importOldEpoch();
+        return `${n} 件を取り込みました。一覧の「分岐」から、内容を確かめて 1 つにしてください。`;
+      }),
+    );
+    const drop = textButton('前の世代を消す', () =>
+      act(drop, out, '', async () => {
+        const pending = service.warnings().find((w) => w.kind === 'old-epoch-changes')?.count ?? 0;
+        const ok = await modal.confirm({
+          title: pending ? '取り込んでいない変更ごと消す' : '前の世代を消す',
+          message: pending
+            ? `前の世代に、取り込んでいない変更が ${pending} 件あります。消すと、その変更は失われます。`
+            : '前の世代のファイルを全部消します。前の世代にだけあった、ごみ箱と版の履歴も無くなります。',
+          warning: '新しいパスワードで開いていない端末があれば、先にその端末で開いてください。この操作は取り消せません。',
+          confirmLabel: '消す',
+          danger: true,
+        });
+        if (!ok) return '';
+        await service.removeOldEpochs({ discard: pending > 0 });
+        return '前の世代を消しました。';
+      }),
+    );
+    row.append(take, drop);
+    s.append(row, out.root);
   }
 
   renderWarnings();
 
   return {
     refreshWarnings: renderWarnings,
-    updateProgress(label: string, done: number, total: number | null) {
-      if (isStale()) return;
-      progressWrap.hidden = false;
-      progressLabelEl.textContent = label;
-      if (total !== null && total > 0) {
-        const pct = Math.min(100, Math.max(0, Math.round((done / total) * 100)));
-        progressBar.style.width = `${pct}%`;
-        progressCountEl.textContent = `${done} / ${total} (${pct}%)`;
-      } else {
-        progressBar.style.width = '100%';
-        progressCountEl.textContent = `${done} 件処理済み`;
-      }
+    updateProgress(label, done, total) {
+      if (isStale() || progress.hidden) return;
+      progressText.textContent = total ? `${label}（${done} / ${total}）` : `${label}（${done} 件）`;
+      fill.style.width = total ? `${Math.min(100, (done / total) * 100)}%` : '100%';
     },
     destroy() {
       destroyed = true;
       clearEl(container);
     },
   };
-}
-
-function buildPasswordChangeForm(
-  service: KinkoService,
-  host: KinkoHost,
-  isStale: () => boolean,
-): HTMLFormElement {
-  const form = el('form', 'kinko-form');
-
-  const curInput = makePwField(form, '現在のパスワード', 'current-password');
-  const nextInput = makePwField(form, '新しいパスワード', 'new-password');
-  const nextStrength = el(
-    'div',
-    'kinko-field-note',
-    '12 文字以上が必要です。無作為に選んだ単語を 6 つ以上並べてください。',
-  );
-  form.append(nextStrength);
-  const confirmInput = makePwField(form, '新しいパスワード（再入力）', 'new-password');
-
-  const msgBox = el('div', 'kinko-alert');
-  msgBox.hidden = true;
-
-  const submitBtn = el('button', 'kinko-btn kinko-btn-primary', 'パスワードを変更する');
-  submitBtn.type = 'submit';
-  form.append(msgBox, submitBtn);
-
-  nextInput.addEventListener('input', () => {
-    const st = evaluatePasswordStrength(nextInput.value);
-    nextStrength.textContent = `${st.label}（${st.length} 文字）— ${st.hint}`;
-  });
-
-  let busy = false;
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (busy || isStale()) return;
-    const cur = curInput.value;
-    const next = nextInput.value;
-    const conf = confirmInput.value;
-    // 使った直後に空にする
-    curInput.value = '';
-    nextInput.value = '';
-    confirmInput.value = '';
-
-    if (!cur || !next) {
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = '現在と新しいパスワードを両方入力してください。';
-      msgBox.hidden = false;
-      return;
-    }
-    if (next !== conf) {
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = '新しいパスワードが一致していません。';
-      msgBox.hidden = false;
-      return;
-    }
-
-    busy = true;
-    submitBtn.disabled = true;
-    msgBox.className = 'kinko-alert kinko-alert-info';
-    msgBox.textContent = '新しい鍵ファイルを作成しています…（数秒かかることがあります）';
-    msgBox.hidden = false;
-
-    try {
-      await service.changePassword(cur, next);
-      if (isStale()) return;
-      msgBox.className = 'kinko-alert kinko-alert-ok';
-      msgBox.textContent = 'パスワードを変更しました。';
-      host.notice('パスワードを変更しました。');
-    } catch (err) {
-      if (isStale()) return;
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = getErrorMessage(err, 'パスワード変更に失敗しました。');
-    } finally {
-      if (!isStale()) {
-        busy = false;
-        submitBtn.disabled = false;
-      }
-    }
-  });
-
-  return form;
-}
-
-function buildReencryptForm(
-  service: KinkoService,
-  host: KinkoHost,
-  isStale: () => boolean,
-  onBusyChange: (active: boolean) => void,
-  onCompleted: () => void,
-): HTMLFormElement {
-  const form = el('form', 'kinko-form');
-
-  const curInput = makePwField(form, '現在のパスワード', 'current-password');
-  const nextInput = makePwField(form, '新しいパスワード（新世代用）', 'new-password');
-  const confirmInput = makePwField(form, '新しいパスワード（再入力）', 'new-password');
-
-  const ackRow = el('label', 'kinko-check-row');
-  const ackBox = el('input', 'kinko-checkbox');
-  ackBox.type = 'checkbox';
-  ackRow.append(
-    ackBox,
-    el('span', 'kinko-check-text', '主鍵を作り直し、全項目を新しい世代として暗号化し直すことを理解しました。'),
-  );
-
-  const msgBox = el('div', 'kinko-alert');
-  msgBox.hidden = true;
-
-  const submitBtn = el('button', 'kinko-btn kinko-btn-danger', '全再暗号化を実行する');
-  submitBtn.type = 'submit';
-  submitBtn.disabled = true;
-
-  const updateBtn = () => {
-    submitBtn.disabled = !ackBox.checked;
-  };
-  ackBox.addEventListener('change', updateBtn);
-
-  form.append(ackRow, msgBox, submitBtn);
-
-  let busy = false;
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (busy || isStale()) return;
-    const cur = curInput.value;
-    const next = nextInput.value;
-    const conf = confirmInput.value;
-    // 使った直後に空にする
-    curInput.value = '';
-    nextInput.value = '';
-    confirmInput.value = '';
-
-    if (!cur || !next) {
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = '現在と新しいパスワードを両方入力してください。';
-      msgBox.hidden = false;
-      return;
-    }
-    if (next !== conf) {
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = '新しいパスワードが一致していません。';
-      msgBox.hidden = false;
-      return;
-    }
-
-    busy = true;
-    submitBtn.disabled = true;
-    msgBox.hidden = true;
-    onBusyChange(true);
-
-    try {
-      await service.reencryptAll(cur, next);
-      if (isStale()) return;
-      onBusyChange(false);
-      ackBox.checked = false;
-      host.notice('全再暗号化が完了しました。');
-      onCompleted();
-    } catch (err) {
-      if (isStale()) return;
-      onBusyChange(false);
-      msgBox.className = 'kinko-alert kinko-alert-error';
-      msgBox.textContent = getErrorMessage(err, '全再暗号化に失敗しました。');
-      msgBox.hidden = false;
-    } finally {
-      if (!isStale()) {
-        busy = false;
-        updateBtn();
-      }
-    }
-  });
-
-  return form;
-}
-
-function makePwField(
-  form: HTMLFormElement,
-  labelText: string,
-  autocomplete: 'current-password' | 'new-password',
-): HTMLInputElement {
-  const wrap = el('label', 'kinko-field');
-  wrap.append(el('span', 'kinko-field-label', labelText));
-  const input = el('input', 'kinko-input');
-  input.type = 'password';
-  input.autocomplete = autocomplete;
-  wrap.append(input);
-  form.append(wrap);
-  return input;
 }

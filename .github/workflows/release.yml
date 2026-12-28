@@ -31,6 +31,7 @@ jobs:
             main.js
             manifest.json
             styles.css
-      - run: gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            tools/kinko-recover.mjs
+      - run: gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css tools/kinko-recover.mjs --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

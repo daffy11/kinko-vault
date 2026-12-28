@@ -67,6 +67,7 @@ export class FakeApp {
   viewTypes = new Map<string, (l: WorkspaceLeaf) => ItemView>();
   leaves: WorkspaceLeaf[] = [];
   store = new Map<string, string>();
+  scope = {};
   setting = { closed: 0, close: () => void this.setting.closed++ };
   workspace = Object.assign(new Events(), {
     onLayoutReady: (cb: () => void) => cb(),
@@ -77,6 +78,7 @@ export class FakeApp {
       return l;
     },
     revealLeaf: async () => undefined,
+    getActiveViewOfType: (type: new (...a: never[]) => ItemView) => this.leaves.map((l) => l.view).find((v) => v instanceof type) ?? null,
   });
   constructor() {
     this.adapter.onChange = (type, path) => this.vault.trigger(type, { path });
@@ -92,15 +94,28 @@ export class FakeApp {
 export class ItemView {
   contentEl: HTMLElement & { empty(): void; addClass(c: string): void };
   navigation = true;
+  app: FakeApp;
   leaf: WorkspaceLeaf;
+  scope: Scope | null = null;
+  actions: HTMLElement[] = [];
   constructor(leaf: WorkspaceLeaf) {
     this.leaf = leaf;
+    this.app = leaf.app;
     const el = document.createElement('div');
     el.style.height = '100vh';
     this.contentEl = Object.assign(el, { empty: () => el.replaceChildren(), addClass: (c: string) => el.classList.add(c) });
   }
   getViewType(): string {
     return '';
+  }
+  addAction(icon: string, title: string, click: () => void): HTMLElement {
+    const b = document.createElement('button');
+    b.className = 'view-action';
+    b.setAttribute('aria-label', title);
+    b.dataset['icon'] = icon;
+    b.onclick = click;
+    document.body.append(b);
+    return b;
   }
   async onOpen(): Promise<void> {}
   async onClose(): Promise<void> {}
@@ -129,8 +144,8 @@ export class Plugin {
   addRibbonIcon(icon: string, title: string, click: () => void): void {
     this.ribbon.push({ icon, title, click });
   }
-  addCommand(c: { id: string; callback: () => void }): void {
-    this.commands.set(c.id, c.callback);
+  addCommand(c: { id: string; callback?: () => void; checkCallback?: (checking: boolean) => boolean }): void {
+    this.commands.set(c.id, c.callback ?? (() => c.checkCallback!(true) && c.checkCallback!(false)));
   }
   registerDomEvent(el: EventTarget, type: string, cb: EventListener, o?: AddEventListenerOptions): void {
     el.addEventListener(type, cb, o);
@@ -144,21 +159,75 @@ export class Notice {
     notices.push(m);
   }
 }
-/** ファイルの右クリックや長押しで出る表 */
+/** 登録したショートカットを、試験から直接呼ぶ */
+export class Scope {
+  keys = new Map<string, () => unknown>();
+  register(modifiers: string[], key: string, run: () => unknown): void {
+    this.keys.set([...modifiers, key].join('+'), run);
+  }
+}
+interface Item {
+  title: string;
+  icon: string;
+  click?: () => void;
+  disabled: boolean;
+}
+/** ファイルの右クリックや、金庫の操作で出る表。開いている物は menus に入る */
+export const menus: Menu[] = [];
 export class Menu {
-  items: { title: string; icon: string; click: () => void }[] = [];
+  items: Item[] = [];
+  native = true;
+  private hidden: () => void = () => undefined;
+  setUseNativeMenu(on: boolean): this {
+    this.native = on;
+    return this;
+  }
+  addSeparator(): this {
+    return this;
+  }
   addItem(build: (i: object) => void): this {
-    const item = { title: '', icon: '', click: (): void => undefined };
+    const item: Item = { title: '', icon: '', disabled: false };
     this.items.push(item);
     const api = {
       setTitle: (t: string) => ((item.title = t), api),
       setIcon: (t: string) => ((item.icon = t), api),
+      setDisabled: (d: boolean) => ((item.disabled = d), api),
+      setChecked: () => api,
+      setWarning: () => api,
       onClick: (f: () => void) => ((item.click = f), api),
     };
     build(api);
     return this;
   }
+  onHide(f: () => void): void {
+    this.hidden = f;
+  }
+  showAtPosition(): this {
+    menus.push(this);
+    return this;
+  }
+  showAtMouseEvent(): this {
+    return this.showAtPosition();
+  }
+  hide(): this {
+    menus.splice(menus.indexOf(this), 1);
+    this.hidden();
+    return this;
+  }
+  pick(title: string): void {
+    const item = this.items.find((i) => i.title.startsWith(title));
+    if (!item?.click) throw new Error(`${title} が無い: ${this.items.map((i) => i.title).join()}`);
+    this.hide();
+    item.click();
+  }
 }
+export class Component {
+  load(): void {}
+  unload(): void {}
+}
+export class EditorSuggest {}
+export class FuzzySuggestModal {}
+export const MarkdownPreviewRenderer = {};
 export class PluginSettingTab {
   containerEl = Object.assign(document.createElement('div'), {
     empty(this: HTMLElement) {
@@ -187,6 +256,11 @@ export class Setting {
     const inputEl = document.createElement('input');
     this.el.append(inputEl);
     const api = { inputEl, setValue: (v: string) => ((inputEl.value = v), api), onChange: () => api };
+    build(api);
+    return this;
+  }
+  addToggle(build: (t: object) => void): this {
+    const api = { setValue: () => api, setDisabled: () => api, onChange: () => api };
     build(api);
     return this;
   }

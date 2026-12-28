@@ -1,0 +1,56 @@
+/* Menu と選択の窓。スマホでは、メニューが下から出る */
+.menu,
+.prompt {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-height: 80vh;
+  padding: 6px;
+  overflow: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--background-primary);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  font: 400 13px var(--font-interface);
+}
+.is-phone .menu {
+  inset: auto 0 0 !important;
+  padding: 10px 10px 34px;
+  border-radius: 20px 20px 0 0;
+  font-size: 16px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+}
+.is-phone .menu-item {
+  min-height: 44px;
+}
+.menu-item.is-warning {
+  color: var(--text-error);
+}
+.menu-item.is-disabled {
+  color: var(--text-faint);
+}
+.view-action svg,
+.menu-item-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.menu-separator {
+  margin: 6px 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.prompt {
+  inset: 80px 20px auto;
+  max-width: 480px;
+  margin: 0 auto;
+}
+.suggestion-item {
+  padding: 8px 10px;
+}
