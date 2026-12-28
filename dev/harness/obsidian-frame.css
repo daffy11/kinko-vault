@@ -23,11 +23,13 @@ body {
   --header: 45px;
   --navbar-height: 80px;
   --view-top-spacing: 0;
+  --view-top-spacing-markdown: 8px;
   --view-bottom-spacing: 0;
 }
 .is-phone.is-floating-nav {
   --navbar-height: 52px;
   --view-top-spacing: calc(var(--safe-area-inset-top) + var(--header) + 8px);
+  --view-top-spacing-markdown: calc(var(--safe-area-inset-top) + var(--header) + 16px);
   --view-bottom-spacing: calc(var(--safe-area-inset-bottom) - var(--keyboard-height) + var(--navbar-height));
 }
 .app-container {
@@ -133,4 +135,40 @@ input[type='number'] {
 }
 select {
   height: 44px;
+}
+
+/* 小さな窓。本体は、画面の全体に重ねて真ん中に置く。キーボードの分は縮めない */
+.modal-container {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.modal-bg {
+  position: absolute;
+  inset: 0;
+  background: var(--background-modifier-cover, rgba(0, 0, 0, 0.5));
+}
+.modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100px;
+  width: 100vw;
+  overflow: auto;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+.modal-header-button {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  inset-inline-end: 16px;
+  display: flex;
+  padding: 6px;
+}
+.modal-title {
+  font-weight: 600;
 }

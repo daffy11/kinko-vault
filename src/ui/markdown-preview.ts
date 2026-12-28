@@ -379,7 +379,7 @@ const HIDDEN = '••••••••••';
 const IDLE = '値は、押すまで隠しています';
 
 /** ```secret の中身。1 行が「項目名: 値」。状態は上の決まった欄にだけ出し、押しても行がずれない */
-function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() => void)[], isStale: () => boolean): HTMLElement {
+export function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() => void)[], isStale: () => boolean, onEdit?: () => void): HTMLElement {
   const card = el('div', 'kinko-secret');
   const head = el('div', 'kinko-secret-head');
   const title = el('span', 'kinko-secret-title');
@@ -387,6 +387,11 @@ function buildSecretCard(rawText: string, host: KinkoHost, cleanups: (() => void
   const status = el('span', 'kinko-secret-status', IDLE);
   status.setAttribute('role', 'status');
   head.append(title, status);
+  if (onEdit) {
+    const pen = iconButton(host, 'pencil', '秘密の値を書き換える', onEdit);
+    pen.classList.add('kinko-secret-edit');
+    head.append(pen);
+  }
   card.append(head);
 
   let clock: number | null = null;

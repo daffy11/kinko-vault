@@ -1,4 +1,4 @@
-import type { BlobHandle, ErrorCode, ItemInfo, KinkoHost } from '../core/api.ts';
+import type { BlobHandle, ErrorCode, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
 
 export type SortMode = 'name-asc' | 'name-desc' | 'modified-desc' | 'modified-asc';
 
@@ -98,8 +98,9 @@ export function wipeEl(node: HTMLElement): void {
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   while (walker.nextNode()) {
     const n = walker.currentNode;
-    if (n instanceof Text) n.data = '';
-    else if (n instanceof Element) for (const a of [...n.attributes]) n.removeAttribute(a.name);
+    // iPhone のサイドバーは別の画面にあり、そこの部品は instanceof では見分けられない
+    if (n.nodeType === Node.TEXT_NODE) (n as Text).data = '';
+    else if (n.nodeType === Node.ELEMENT_NODE) for (const a of [...(n as Element).attributes]) (n as Element).removeAttribute(a.name);
   }
   clearEl(node);
 }
@@ -138,6 +139,66 @@ export function icon(host: KinkoHost, name: string, cls = ''): HTMLElement {
   return span;
 }
 
+/** 押す・長押し・右クリックを付ける。area は指で押す所、row は右クリックを受ける行 */
+export function pressable(area: HTMLElement, row: HTMLElement, open: (ev: MouseEvent) => void, menu: (at: MouseEvent | HTMLElement) => void): void {
+  let press: number | null = null;
+  let held = false;
+  let from = [0, 0];
+  const cancel = (): void => {
+    if (press !== null) window.clearTimeout(press);
+    press = null;
+  };
+  area.addEventListener('pointerdown', (e) => {
+    held = false;
+    if (e.pointerType === 'mouse') return;
+    from = [e.clientX, e.clientY];
+    cancel();
+    press = window.setTimeout(() => {
+      press = null;
+      held = true;
+      menu(row);
+    }, 480);
+  });
+  area.addEventListener('pointermove', (e) => {
+    if (press !== null && Math.hypot(e.clientX - from[0]!, e.clientY - from[1]!) > 8) cancel();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave'] as const) area.addEventListener(type, cancel);
+  // 長押しでメニューを出した後に、指を離した分を「押した」と数えない
+  area.addEventListener('touchend', (e) => held && e.preventDefault());
+  area.addEventListener('click', (e) => {
+    if (!held) open(e);
+    held = false;
+  });
+  row.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    cancel();
+    if (!held) menu(e);
+  });
+}
+
+/** 項目の入っているフォルダー。例: 証明書 › 契約。最上位なら空 */
+export function folderPath(service: KinkoService, item: ItemInfo): string {
+  const names: string[] = [];
+  for (let p = item.parentId, n = 0; p && n < 64; n++) {
+    const f = service.item(p);
+    if (!f) break;
+    names.unshift(f.name);
+    p = f.parentId;
+  }
+  return names.join(' › ');
+}
+
+/** 行の右端に出す印。拡張子・分岐・迷子・同期待ち */
+export function badges(service: KinkoService, item: ItemInfo): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const ext = extensionTag(item);
+  if (ext) out.push(el('span', 'kinko-ext', ext));
+  if (item.conflict) out.push(el('span', 'kinko-badge kinko-badge-warn', '分岐'));
+  if (item.orphan) out.push(el('span', 'kinko-badge', '迷子'));
+  if (item.kind === 'file' && service.revisions(item.id).find((r) => r.revId === item.revId)?.available === false) out.push(el('span', 'kinko-badge', '同期待ち'));
+  return out;
+}
+
 /** 詳細側の画面に共通の、1 段の上部バー */
 export interface DetailBar {
   root: HTMLElement;
@@ -146,16 +207,20 @@ export interface DetailBar {
   status: HTMLElement;
   right: HTMLElement;
 }
-export function detailBar(host: KinkoHost, title: string, onBack: () => void): DetailBar {
+/** onBack が無ければ、戻るボタンを出さない（普通のタブで開いている時） */
+export function detailBar(host: KinkoHost, title: string, onBack: (() => void) | null): DetailBar {
   const root = el('header', 'kinko-bar');
   const wrap = el('div', 'kinko-bar-titles');
   const titleEl = el('div', 'kinko-bar-title', title);
   const status = el('div', 'kinko-bar-status');
   wrap.append(titleEl, status);
   const right = el('div', 'kinko-bar-right');
-  const back = iconButton(host, 'arrow-left', '一覧へ戻る', onBack);
-  back.classList.add('kinko-back');
-  root.append(back, wrap, right);
+  if (onBack) {
+    const back = iconButton(host, 'arrow-left', '戻る', onBack);
+    back.classList.add('kinko-back');
+    root.append(back);
+  }
+  root.append(wrap, right);
   return { root, title: titleEl, status, right };
 }
 

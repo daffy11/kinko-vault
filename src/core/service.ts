@@ -526,11 +526,11 @@ class Service implements KinkoCore {
     const name = 'name' in to ? toBase64(await sealFile(s.epoch.keys, { type: 'data', object_id: newId() }, encodeText(to.name))) : undefined;
     this.check(s);
     const d = this.localData!;
-    const same = (x: Draft): boolean => 'id' in to && x.itemId === to.id;
     const draft: Draft = { epochId: s.epoch.keys.epochId, itemId: 'id' in to ? to.id : null, sealed: toBase64(sealed), at: this.now() };
     if ('id' in to) draft.baseRevId = to.baseRevId;
     else Object.assign(draft, { name, parentId: to.parentId });
-    d.drafts = [...(d.drafts ?? []).filter((x) => !same(x)), draft];
+    // 同じノートの物が既にあっても、置き換えない。2 か所で書いていた時や、前の分をまだ戻せていない時に、片方を失うため
+    d.drafts = [...(d.drafts ?? []), draft];
     this.o.local.save(d);
   }
   /** 退避した書きかけを保存する。元の版が最新でなければ、いつもどおり分岐になる。保存できない物は残す */
@@ -857,6 +857,10 @@ class Service implements KinkoCore {
       return rev ? [this.info(rev)] : [];
     });
   }
+  sameContent(id: Id, a: Id, b: Id): boolean {
+    const s = this.need();
+    return this.revision(s, id, a).content?.sha256 === this.revision(s, id, b).content?.sha256;
+  }
   revisions(id: Id): RevisionInfo[] {
     const s = this.need();
     const heads = new Set(this.heads(s, id));
@@ -1074,11 +1078,14 @@ class Service implements KinkoCore {
     return this.exclusive(() => this.save(this.needWritable(), id, baseRevId, data));
   }
   private async save(s: Session, id: Id, baseRevId: Id, data: Uint8Array): Promise<Id> {
-    const base = this.revision(s, id, baseRevId);
+    let base = this.revision(s, id, baseRevId);
     if (!base.content) throw new KinkoError('invalid', 'この項目には、内容を保存できません。');
-    if (base.content.sha256 === (await sha256Hex(data)) && this.heads(s, id).includes(base)) return base.rev_id;
+    // 書いている間に変わったのが名前や場所だけなら、その続きとして書く。元の版から書くと、自分の改名と本文が分岐になる
+    const now = this.current(s, id)[0]!;
+    if (supersedes(now, base) && now.content?.sha256 === base.content.sha256) base = now;
+    if (base.content!.sha256 === (await sha256Hex(data)) && this.heads(s, id).includes(base)) return base.rev_id;
     const parents = this.current(s, id);
-    const content = await this.store(s, data, base.content.mime);
+    const content = await this.store(s, data, base.content!.mime);
     const rev = await this.commit(s, id, parents.includes(base) ? [base, ...parents.filter((p) => p !== base)] : [base], { ...base, content });
     return rev.rev_id;
   }

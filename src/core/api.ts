@@ -148,6 +148,8 @@ export interface KinkoService {
   restore(id: Id, revId?: Id): Promise<void>;
 
   revisions(id: Id): RevisionInfo[];
+  /** 2 つの版の内容が同じか。違いが、名前や場所だけの時に true */
+  sameContent(id: Id, a: Id, b: Id): boolean;
   proposeMerge(id: Id): Promise<MergeProposal>;
   /** 分岐を 1 つにする。keep: その版を採用 / text: 書き直した本文 / both: もう片方を別の項目として残す */
   resolve(
@@ -192,6 +194,8 @@ export type CopyEnd = 'cleared' | 'changed' | 'failed';
 
 /** 本文の編集欄。Obsidian の部品（src/obsidian-editor.ts）か、自前の物（src/ui/own-editor.ts） */
 export interface NoteEditor {
+  /** 本文の上の、本文と一緒に送られる所。題と保存の状態を置く */
+  slot: HTMLElement;
   getText(): string;
   /** 同期で届いた本文に差し替える。onChange は呼ばない */
   setText(text: string): void;
@@ -206,6 +210,8 @@ export interface NoteEditor {
 export interface EditorOptions {
   text: string;
   markdown: boolean;
+  /** ```secret の中身を伏せたカード。edit は、その欄を書き換えられる形に開く */
+  secretCard(raw: string, edit: () => void): { el: HTMLElement; destroy(): void };
   onChange(): void;
   onSave(): void;
   onToggleMode(): void;
@@ -223,8 +229,8 @@ export interface EditorOptions {
 /** 画面が外の世界に頼む物。Obsidian 版は src/main.ts、確認用の版は dev/harness が用意する。 */
 export interface KinkoHost {
   mobile: boolean;
-  /** 設定の値。画面の説明に使う */
-  settings(): { idleMinutes: number; hideSeconds: number; retentionDays: number };
+  /** 設定の値。画面の説明に使う。openIn は、ノートを開いた時の形（Obsidian の設定に合わせる） */
+  settings(): { idleMinutes: number; hideSeconds: number; retentionDays: number; openIn: 'read' | 'edit' };
   /** 短い知らせ。項目の名前や中身を入れないこと */
   notice(message: string): void;
   /** 値をコピーする。seconds は自動で消すまでの秒数（0 は自動で消さない）、end は消した結果 */
@@ -241,8 +247,12 @@ export interface KinkoHost {
   menu(at: MouseEvent | HTMLElement, entries: MenuEntry[]): void;
   /** 打って絞り込む選択。選ばずに閉じたら undefined */
   pick<T>(placeholder: string, options: { label: string; icon: string; value: T }[]): Promise<T | undefined>;
-  /** menu と pick を、同期的に閉じる。ロックした時と、背面へ回った時に呼ぶ */
+  /** 小さな窓を出す。× や外側を押して閉じた時も、close を呼んだ時も、onClose を 1 度だけ呼ぶ */
+  sheet(options: { title: string; onClose(): void }): { body: HTMLElement; close(): void };
+  /** menu・pick・sheet を、同期的に閉じる。ロックした時と、背面へ回った時に呼ぶ */
   closePopups(): void;
+  /** 開いている画面の全部の書きかけを保存する。保存できなければ投げる */
+  saveAll?(): Promise<void>;
   /** 画面の上のヘッダーに、ロックのボタンを出す（null で消す）。ヘッダーが無い時は false を返すので、画面側で出す */
   showLock(onLock: (() => void) | null): boolean;
   /** Obsidian の編集欄を作る。使えない版では null。画面側は自前の編集欄に切り替える */
@@ -250,7 +260,7 @@ export interface KinkoHost {
 }
 
 /** コマンドパレットやホットキーから呼ぶ操作 */
-export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'toggle-mode' | 'insert-secret' | 'save';
+export type UiCommand = 'new-note' | 'add-photo' | 'search' | 'toggle-mode' | 'insert-secret' | 'save' | 'trash' | 'settings';
 
 /** src/ui/index.ts が公開する関数の型 */
 export interface KinkoUi {
@@ -263,6 +273,8 @@ export interface KinkoUi {
   cover(on: boolean): void;
   /** 特定の項目を開く */
   open(id: Id): void;
+  /** タグの付いた項目を並べる（一覧のある画面だけ） */
+  findTag?(tag: string): void;
   /** いまの画面で使える操作 */
   commands(): Partial<Record<UiCommand, () => void>>;
   destroy(): void;

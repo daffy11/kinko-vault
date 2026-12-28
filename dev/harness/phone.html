@@ -8,6 +8,20 @@
     <link rel="stylesheet" href="/menu.css" />
     <link rel="stylesheet" href="/obsidian-frame.css" />
     <link rel="stylesheet" href="/styles.css" />
+    <style>
+      .native-pill {
+        display: none;
+        position: fixed;
+        z-index: 40;
+        top: var(--native-header-top);
+        height: calc(var(--native-header-bottom) - var(--native-header-top));
+        border-radius: 22px;
+        background: rgba(140, 140, 150, 0.45);
+      }
+      .has-native-chrome .native-pill {
+        display: block;
+      }
+    </style>
   </head>
   <!-- 本物の Obsidian（iPhone）と同じ入れ子とクラス名。本体の app.css をそのまま当てても成り立つ -->
   <body class="is-mobile is-ios is-phone show-view-header">
@@ -34,7 +48,16 @@
       </div>
       <div class="mobile-navbar"><span>‹</span><span>›</span><span>＋</span><span>☰</span></div>
     </div>
+    <!-- iOS の部品として画面の上に重なるボタン。左に 1 つ、右に 2 つ（「…」と右サイドバー） -->
+    <div class="native-pill" style="left: 16px; width: 44px"></div>
+    <div class="native-pill" style="right: 16px; width: 88px"></div>
     <div id="keyboard"></div>
+    <script>
+      // 金庫の画面を作る前に、入れ物の印を付ける（本体と同じ順）
+      const q = new URLSearchParams(location.search);
+      document.body.classList.add('theme-dark', ...(q.get('body') || '').split(',').filter(Boolean));
+      if (q.get('type')) document.querySelector('.workspace-leaf-content').dataset.type = q.get('type');
+    </script>
     <script type="module" src="/harness.js"></script>
   </body>
 </html>

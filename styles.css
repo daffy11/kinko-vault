@@ -14,6 +14,24 @@
   overflow: hidden;
 }
 
+/* 普通のタブで開く画面は、本文を端まで送り、浮いているヘッダーの分は中身の側で空ける（普段のノートと同じ） */
+.is-phone .mod-root .workspace-leaf-content:is([data-type='kinko-item'], [data-type='kinko-entry']) {
+  --view-top-spacing: 0;
+}
+.is-phone .workspace-leaf-content:is([data-type='kinko-item'], [data-type='kinko-entry']) .view-header-title-container {
+  display: none;
+}
+/* iPhone の右上のボタンは、本体の部品が画面の上に重なる。その下の端から、少なくとも 8px は空ける */
+.is-phone.is-floating-nav.has-native-chrome .mod-root .workspace-leaf-content[data-type='kinko-vault'] .view-content.kinko-host {
+  --kinko-over: var(--view-top-spacing, 0px);
+  margin-top: max(var(--kinko-over), calc(var(--native-header-bottom, 0px) + 8px));
+}
+@property --kinko-over {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* ---- 土台 ---- */
 
 /* 下のバーに隠れる高さ。本体は単位の無い 0 や、負の値を入れることがあるので、長さとして受け取る */
@@ -475,7 +493,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 .kinko-root .kinko-sort {
   padding: 0 2px;
   border-color: transparent;
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 .kinko-root .kinko-sort svg {
   width: 13px;
@@ -526,7 +544,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 /* 読み上げのための名前を、Obsidian の吹き出しに出さない。入れ物では邪魔になり、項目名の入るボタンでは、
    吹き出しが金庫の外に出るので、ロックした後に名前が残る */
-.kinko-root :is(.kinko-side, .kinko-strip, .kinko-list, .kinko-modal, .kinko-own-editor, .kinko-row-more, .kinko-secret button) {
+.kinko-root :is(.kinko-side, .kinko-strip, .kinko-list, .kinko-modal-body, .kinko-own-editor, .kinko-row-more, .kinko-secret button) {
   --no-tooltip: true;
 }
 .kinko-root button {
@@ -631,7 +649,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-root .kinko-hit-meta {
   overflow: hidden;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -648,7 +666,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 .kinko-root .kinko-mark {
   padding: 0;
   border-radius: 2px;
-  background: var(--text-highlight-bg, rgba(255, 208, 0, 0.4));
+  background: var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4)));
   color: inherit;
 }
 .kinko-root .kinko-hit .kinko-row-more {
@@ -673,7 +691,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   font-weight: 600;
 }
 .kinko-root .kinko-status-right {
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-weight: 400;
 }
 .kinko-root .kinko-load-more {
@@ -762,7 +780,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   flex: 0 1 auto;
   overflow: hidden;
   max-width: 30%;
-  color: var(--text-faint);
+  color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -774,7 +792,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-root .kinko-bar-status {
   overflow: hidden;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 11.5px;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -791,7 +809,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   max-width: 100%;
   padding: 0;
   background: transparent;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.35;
@@ -935,6 +953,371 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   background: var(--background-modifier-border);
 }
 
+/* ---- 普通のタブで開いた時 ---- */
+
+.kinko-root.kinko-tab {
+  /* 本文の上の余白。浮いているヘッダーがある時は、その下から始める */
+  --kinko-top: var(--file-margins-y, 24px);
+}
+.is-phone .kinko-root.kinko-tab {
+  --kinko-top: var(--view-top-spacing-markdown, 8px);
+}
+.is-phone.is-floating-nav.has-native-chrome .kinko-root.kinko-tab {
+  --kinko-top: max(var(--view-top-spacing-markdown, 0px), calc(var(--native-header-bottom, 0px) + 12px));
+}
+.kinko-tab:is([data-kind='media'], [data-kind='sub']) .kinko-content {
+  box-sizing: border-box;
+}
+.is-phone .kinko-tab:is([data-kind='media'], [data-kind='sub']) .kinko-content {
+  padding-top: calc(var(--kinko-top) - 4px);
+}
+/* 送った本文が、浮いているボタンの下で読みにくくならないよう、上の端をぼかす */
+.is-phone.is-floating-nav .kinko-tab[data-kind='note'] .kinko-detail > :is(.kinko-read, .kinko-edit) {
+  -webkit-mask-image: var(--view-top-fade-mask);
+  mask-image: var(--view-top-fade-mask);
+}
+.kinko-root.kinko-tab .kinko-read {
+  padding: var(--kinko-top) var(--file-margins-x, 24px) 24px;
+}
+/* スマホの本体は、編集欄の上の余白を、この変数で決める */
+.kinko-root.kinko-tab .kinko-obsidian-editor {
+  --view-top-spacing-markdown: var(--kinko-top);
+}
+.kinko-root.kinko-tab .kinko-obsidian-editor > .markdown-source-view > .cm-editor > .cm-scroller {
+  padding: var(--kinko-top) var(--file-margins-x, 24px) 0;
+}
+.kinko-root.kinko-tab.kinko-is-mobile .kinko-read,
+.kinko-root.kinko-tab.kinko-is-mobile .kinko-obsidian-editor > .markdown-source-view > .cm-editor > .cm-scroller {
+  padding-inline: 18px;
+}
+.kinko-tab .kinko-own-editor .cm-scroller {
+  padding-top: var(--kinko-top);
+}
+/* 知らせの帯がある時は、帯がヘッダーの下に入り、本文はその下から始める */
+.kinko-tab .kinko-detail > .kinko-notice {
+  margin-top: 0;
+}
+.is-phone .kinko-tab .kinko-detail > .kinko-notice:not([hidden]) {
+  margin: calc(var(--kinko-top) - 4px) 12px 0;
+  border: 0;
+  border-radius: var(--radius-m);
+}
+.is-phone .kinko-tab .kinko-detail > .kinko-notice:not([hidden]) ~ .kinko-notice:not([hidden]) {
+  margin-top: 6px;
+}
+.is-phone .kinko-tab .kinko-detail:has(> .kinko-notice:not([hidden])) > :is(.kinko-read, .kinko-edit) {
+  --kinko-top: 14px;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.kinko-root .kinko-note-head {
+  width: 100%;
+  margin-bottom: 14px;
+}
+.kinko-root.kinko-tab .kinko-note-head,
+.kinko-root.kinko-tab .kinko-prose {
+  max-width: var(--file-line-width, 700px);
+  margin-inline: auto;
+}
+.kinko-tab .kinko-own-editor .kinko-head-slot {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  padding: 0 18px;
+}
+.kinko-tab .kinko-own-editor .cm-scroller {
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+.kinko-tab .kinko-own-editor .cm-content {
+  max-width: var(--file-line-width, 700px);
+  padding-top: 0;
+}
+.kinko-root .kinko-title.inline-title {
+  margin: 0 0 4px;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+.kinko-root .kinko-title:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-faint);
+}
+/* 場所と保存の状態。高さを決めて、状態が変わっても本文を動かさない */
+.kinko-root .kinko-note-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: 12px;
+  line-height: 22px;
+}
+.kinko-root .kinko-note-meta > .kinko-ico {
+  flex: none;
+  color: var(--interactive-accent);
+}
+.kinko-root .kinko-note-meta > .kinko-ico svg {
+  width: 13px;
+  height: 13px;
+}
+.kinko-root .kinko-note-where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kinko-root .kinko-note-meta > .kinko-save {
+  flex: none;
+  margin-inline-start: auto;
+}
+.kinko-root .kinko-tab-message {
+  margin: auto;
+}
+.kinko-root .kinko-tab-emblem svg {
+  width: 30px;
+  height: 30px;
+  color: var(--text-faint);
+}
+
+/* 編集中も伏せる、秘密の値の欄。編集欄は 1 行ごとの高さで位置を決めるので、余白は内側に持つ */
+.kinko-secret-slot {
+  padding: 6px 0;
+  white-space: normal;
+  font-family: var(--font-interface);
+}
+.kinko-root .kinko-secret-slot .kinko-secret {
+  margin: 0;
+}
+.kinko-root .kinko-secret-edit {
+  flex: none;
+  margin: -6px -8px -6px 0;
+}
+
+/* ---- ファイル一覧の中の金庫 ---- */
+
+.kinko-hidden-folder {
+  display: none !important;
+}
+.kinko-tree {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.kinko-tree .tree-item-self {
+  /* 行の地は、本体の一覧と同じく、字下げに関係なく左端から塗る */
+  --kinko-step: calc(var(--nav-item-children-padding-start, 4px) + var(--nav-item-children-margin-start, 12px) + var(--nav-indentation-guide-width, 1px));
+  align-items: center;
+  margin-inline-start: calc(var(--kinko-depth, 0) * var(--kinko-step) * -1);
+  padding-inline-start: calc(var(--kinko-depth, 0) * var(--kinko-step) + 24px);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+@media (hover: hover) {
+  .kinko-tree .tree-item-self:hover {
+    background: var(--nav-item-background-hover);
+    color: var(--nav-item-color-hover);
+  }
+}
+.kinko-tree .tree-item-inner {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kinko-tree-root > .tree-item-self {
+  padding-block: 0;
+  min-height: 30px;
+}
+.kinko-tree-root > .tree-item-self > .tree-item-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--font-semibold, 600);
+}
+.kinko-tree-lock,
+.kinko-tree-side,
+.kinko-search-head .kinko-ico,
+.kinko-search-locked .kinko-ico {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.kinko-tree-lock,
+.kinko-search-head .kinko-ico,
+.kinko-search-locked .kinko-ico {
+  color: var(--interactive-accent);
+}
+.kinko-tree-lock svg,
+.kinko-search-head .kinko-ico svg,
+.kinko-search-locked .kinko-ico svg {
+  width: 15px;
+  height: 15px;
+}
+.kinko-tree-side {
+  min-height: 28px;
+}
+.kinko-tree-side .kinko-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.kinko-tree-side .kinko-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.kinko-tree-side .kinko-has-warning::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-warning);
+}
+.kinko-tree-note,
+.kinko-tree-empty,
+.kinko-search-path {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+}
+.kinko-tree-empty {
+  padding: 6px 12px 6px 24px;
+  line-height: 1.5;
+}
+/* 金庫の中身だけを、左の細い線で見分ける */
+.kinko-tree-root > .tree-item-children {
+  border-inline-start: 1.5px solid color-mix(in srgb, var(--interactive-accent) 42%, transparent);
+}
+.kinko-tree .kinko-is-drop {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+}
+:is(.kinko-tree, .kinko-search-section) :is(.kinko-ext, .kinko-badge) {
+  flex: none;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+:is(.kinko-tree, .kinko-search-section) .kinko-badge-warn {
+  background: color-mix(in srgb, var(--text-warning) 18%, transparent);
+  color: var(--text-warning);
+}
+.kinko-tree.kinko-is-mobile .kinko-tree-root > .tree-item-self {
+  min-height: 44px;
+}
+.kinko-tree.kinko-is-mobile .kinko-tree-side .kinko-icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.kinko-tree.kinko-is-mobile .kinko-tree-side .kinko-icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.kinko-tree.kinko-is-mobile .kinko-tree-side .kinko-has-warning::after {
+  top: 11px;
+  inset-inline-end: 9px;
+}
+/* 背面へ回った時。iOS は、離れる時に画面の写しを撮る */
+.kinko-covered .kinko-hideable,
+.kinko-covered.kinko-secret-query .search-info-container {
+  visibility: hidden;
+}
+.kinko-covered.kinko-secret-query input {
+  -webkit-text-fill-color: transparent;
+}
+
+/* ---- 標準の検索の中の金庫 ---- */
+
+.kinko-search-section {
+  flex: none;
+  max-height: 50vh;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 4px 12px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.kinko-search-section[hidden] {
+  display: none;
+}
+.kinko-search-section .kinko-search-head,
+.kinko-search-section .search-result-file-title {
+  align-items: center;
+}
+.kinko-search-head {
+  gap: 6px;
+}
+.kinko-search-head .tree-item-inner {
+  flex: 1 1 auto;
+  font-weight: var(--font-semibold, 600);
+}
+.kinko-search-count {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.kinko-search-section .search-result-file-title .tree-item-inner {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kinko-search-path {
+  margin-inline-start: 8px;
+}
+.kinko-search-section .kinko-mark {
+  background: var(--highlight-background, var(--text-highlight-bg, rgba(255, 208, 0, 0.4)));
+  color: var(--text-normal);
+}
+.kinko-search-locked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small, 13px);
+  cursor: var(--cursor);
+}
+.kinko-search-locked > :nth-child(2) {
+  flex: 1 1 auto;
+}
+.kinko-search-section .kinko-btn {
+  flex: none;
+  height: auto;
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+.kinko-search-section .kinko-search-more {
+  display: block;
+  margin: 4px auto;
+}
+.kinko-search-section.kinko-is-mobile .kinko-search-locked {
+  min-height: 46px;
+}
+.kinko-search-section.kinko-is-mobile .kinko-btn {
+  min-height: 36px;
+}
+
 /* ---- 閲覧 ---- */
 
 .kinko-root .kinko-prose {
@@ -1067,7 +1450,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 }
 .kinko-root .kinko-secret-status {
   overflow: hidden;
-  color: var(--text-faint);
+  color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1427,7 +1810,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.3);
 }
 .kinko-root .kinko-pdf-page-num {
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 11px;
 }
 .kinko-root .kinko-av-stage {
@@ -1447,40 +1830,16 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   max-width: 460px;
 }
 
-/* ---- 確認の窓 ---- */
+/* ---- 窓（Obsidian の Modal の中） ---- */
 
-.kinko-root .kinko-modal-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  padding: 16px;
-  overflow: hidden auto;
-  background: var(--background-modifier-cover, rgba(0, 0, 0, 0.5));
+.kinko-sheet .kinko-root {
+  height: auto;
+  overflow: visible;
+  container-type: normal;
+  background: transparent;
 }
-.kinko-root .kinko-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  width: 100%;
-  max-width: 400px;
-  margin: auto;
-  padding: 16px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-l);
-  background: var(--background-primary);
-  box-shadow: var(--shadow-l, 0 14px 40px rgba(0, 0, 0, 0.4));
-}
-.kinko-root .kinko-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: -6px -8px -8px 0;
-}
-.kinko-root .kinko-modal-title {
-  font-size: 1.15em;
-  font-weight: 700;
+.kinko-sheet .kinko-root > * {
+  max-width: 100%;
 }
 .kinko-root .kinko-modal-body {
   display: flex;
@@ -1494,7 +1853,84 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 .kinko-root .kinko-modal-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
+  margin-top: 16px;
+}
+/* いまの画面の上に、小さく出す。キーボードと、iPhone の右上のボタンに隠れないよう、上に寄せる */
+/* 題と閉じるボタンは動かさず、中身だけを送る */
+.kinko-sheet.modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --kinko-sheet-top: max(12vh, 64px);
+  align-self: flex-start;
+  width: min(400px, calc(100% - 24px));
+  max-width: none;
+  min-height: 0;
+  max-height: calc(100% - var(--kinko-sheet-top) - var(--keyboard-height, 0px) - 12px);
+  margin: var(--kinko-sheet-top) auto 0;
+  padding: 16px;
+  border-radius: var(--radius-l);
+}
+.is-phone .kinko-sheet.modal {
+  --kinko-sheet-top: calc(max(var(--native-header-bottom, 0px), var(--safe-area-inset-top, 0px)) + 12px);
+}
+.kinko-sheet .modal-header {
+  box-sizing: border-box;
+  margin: 0 0 12px;
+  padding: 0 40px 0 0;
+}
+.is-mobile .kinko-sheet .modal-header {
+  /* 閉じるボタン（44px）が、すぐ下の入力欄に掛からない高さ */
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: -6px;
+}
+.kinko-sheet .modal-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kinko-sheet .modal-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  /* 入力欄の焦点の枠を、端で切らない */
+  margin: 0 -4px -4px;
+  padding: 0 4px 4px;
+}
+.kinko-unlock.modal {
+  width: min(356px, calc(100% - 24px));
+}
+.kinko-unlock.modal.mod-create {
+  width: min(440px, calc(100% - 24px));
+}
+.kinko-unlock .kinko-auth {
+  display: block;
+  padding: 0;
+}
+/* 窓は、下のバーに重ならない。見出しは、窓の題と同じなので出さない */
+.kinko-sheet .kinko-root.kinko-root {
+  --kinko-bottom: 0px;
+}
+.kinko-unlock :is(.kinko-auth-emblem, .kinko-auth-title),
+.kinko-unlock .kinko-auth[data-phase='locked'] :is(.kinko-auth-brand, .kinko-label) {
+  display: none;
+}
+.kinko-sheet.kinko-unlock .kinko-auth-brand {
+  align-items: flex-start;
+  margin: 0 0 14px;
+  text-align: start;
+}
+.kinko-unlock .kinko-auth-box {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+.kinko-unlock .kinko-callout {
+  margin-top: 12px;
 }
 
 /* 移動先を選ぶ窓。Obsidian の選択の窓の中に出る */
@@ -1564,6 +2000,15 @@ div.kinko-root :is(button, input, textarea):focus-visible {
 /* 16px より小さい入力欄に触れると、iPhone は画面を勝手に拡大する */
 .kinko-root.kinko-is-mobile :is(input, textarea):not([type='checkbox']) {
   font-size: 16px;
+}
+/* iPhone の右上のボタンから下へ開くメニューに隠れないよう、「＋」は左の端に置く */
+.is-phone .kinko-is-mobile .kinko-list-top .kinko-add {
+  order: -1;
+}
+.kinko-is-mobile .kinko-secret-edit {
+  width: 44px;
+  height: 44px;
+  margin-block: -12px;
 }
 .kinko-is-mobile .kinko-strip {
   height: 40px;
@@ -1681,7 +2126,7 @@ div.kinko-root :is(button, input, textarea):focus-visible {
     display: flex;
   }
   .kinko-root .kinko-only-narrow,
-  .kinko-root .kinko-detail:has(> .kinko-read, > .kinko-media-body) > .kinko-bar > .kinko-back {
+  .kinko-root:not(.kinko-tab) .kinko-detail:has(> .kinko-read, > .kinko-media-body) > .kinko-bar > .kinko-back {
     display: none;
   }
   .kinko-root .kinko-bar {

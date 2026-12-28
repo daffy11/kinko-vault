@@ -90,17 +90,17 @@ const SCREENS = [
   ['20 書き出しの確認', 'demo', async (p) => {
     await button(p, 'このファイルの操作');
     await pick(p, '端末へ書き出す');
-    await p.waitForSelector('.kinko-modal');
+    await p.waitForSelector('.modal');
   }],
   ['21 名前を付ける', 'demo', async (p) => {
-    await p.click('.kinko-modal button[aria-label="閉じる"]');
+    await p.click('.modal [aria-label="閉じる"]');
     await toList(p);
     await button(p, '追加');
     await pick(p, '新規フォルダー');
-    await p.waitForSelector('.kinko-modal .kinko-input');
+    await p.waitForSelector('.modal .kinko-input');
   }],
   ['22 ごみ箱', 'demo', async (p) => {
-    await p.click('.kinko-modal button[aria-label="閉じる"]');
+    await p.click('.modal [aria-label="閉じる"]');
     await p.click('.kinko-trash-row');
     await p.waitForSelector('.kinko-trash-item');
   }],
@@ -110,47 +110,79 @@ const SCREENS = [
     await pick(p, '新規ノート');
     await p.waitForSelector('.kinko-title-input');
   }],
+  ['30 タブ・ノート', 'tab:demo', (p) => p.waitForSelector('.kinko-tab .kinko-edit .kinko-secret')],
+  ['31 タブ・秘密の値を開く', 'tab:demo', async (p) => {
+    await p.click('.kinko-secret-edit');
+    await p.waitForFunction(() => document.querySelector('.kinko-tab .cm-content').innerText.includes('demo-token'));
+  }],
+  ['32 タブ・閲覧', 'tab:demo', async (p) => {
+    await p.evaluate(() => window.__kinkoHarness.getUi().commands()['toggle-mode']());
+    await p.waitForSelector('.kinko-tab .kinko-read .kinko-secret');
+  }],
+  ['33 タブ・分岐', 'tab:demo', async (p) => (await open(p, '共同編集メモ.md'), await p.waitForSelector('.kinko-tab .kinko-notice-warn:visible'))],
+  ['34 タブ・統合', 'tab:demo', async (p) => (await text(p, '統合する'), await p.waitForSelector('.kinko-merge-pre'))],
+  ['35 タブ・画像', 'tab:demo', async (p) => (await open(p, 'パスポート写し.png'), await p.waitForSelector('.kinko-image-el'))],
+  ['36 タブ・そのほか', 'tab:demo', async (p) => (await open(p, '秘密鍵バックアップ.bin'), await p.waitForSelector('.kinko-media-body .kinko-empty'))],
+  ['37 タブ・長い題', 'tab:demo', async (p) => (await open(p, 'とても長いファイル名でも一覧や見出しがはみ出さずに省略表示されるか確認するメモ_2026年度版.md'), await p.waitForFunction(() => document.querySelector('.kinko-title')?.textContent.startsWith('とても長い')))],
+  ['38 タブ・ロック中', 'tab:locked', (p) => p.waitForSelector('.kinko-tab-message')],
+  ['39 タブ・本体の編集欄', 'native:demo', (p) => p.waitForSelector('.kinko-tab .kinko-obsidian-editor .kinko-secret')],
+  ['40 タブ・本体の編集欄・分岐', 'native:demo', async (p) => (await open(p, '共同編集メモ.md'), await p.waitForSelector('.kinko-tab .kinko-notice-warn:visible'))],
+  ['41 解除の窓', 'tab:locked', async (p) => (await p.evaluate(() => window.__kinkoHarness.openUnlock()), await p.waitForSelector('.kinko-unlock .kinko-pw-input'))],
+  ['42 作成の窓', 'tab:absent', async (p) => (await p.evaluate(() => window.__kinkoHarness.openUnlock()), await p.waitForSelector('.kinko-unlock .kinko-pw-input'))],
   ['24 設定と警告', 'reencrypt', async (p) => (await p.evaluate(() => window.__kinkoHarness.openSettings()), await p.waitForSelector('.kinko-callout-warn'))],
 ];
 
 /** ブラウザーの中で動く。指で送れる欄だけを送って、全部の部品が、バーにも端にも隠れずに見えるかを調べる */
-function inspect() {
+function inspect(atTop) {
   const bad = [];
   const root = document.querySelector('.kinko-root');
-  const host = document.querySelector('.view-content').getBoundingClientRect();
+  const modal = document.querySelector('.modal-container');
+  const host = (modal ?? document.querySelector('.view-content')).getBoundingClientRect();
   const bar = document.querySelector('.mobile-navbar').getBoundingClientRect();
-  const top = host.top;
-  const bottom = Math.min(host.bottom, bar.top > host.top ? bar.top : Infinity);
+  const pills = [...document.querySelectorAll('.native-pill')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
+  // 浮いているボタンの高さの所は、送って隠れてもよいが、押す物はその下で押せる
+  const top = Math.max(host.top, ...pills.map((r) => r.bottom));
+  const keyboard = document.getElementById('keyboard').getBoundingClientRect();
+  const bottom = Math.min(host.bottom, modal ? (keyboard.height ? keyboard.top : Infinity) : bar.top > host.top ? bar.top : Infinity);
   const label = (e) => `${e.tagName.toLowerCase()}「${(e.getAttribute('aria-label') || e.textContent || e.placeholder || e.type || '').trim().slice(0, 18)}」`;
   const visible = (e) => e.checkVisibility({ visibilityProperty: true }) && e.getClientRects().length > 0;
   const scrolls = (e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1;
   if (root.scrollWidth > root.clientWidth + 1) bad.push(`横にはみ出す ${root.scrollWidth} > ${root.clientWidth}`);
 
-  const modal = root.querySelector('.kinko-modal-host:not([hidden])');
   const area = modal ?? root;
-  const all = [...area.querySelectorAll('*')].filter((e) => !e.closest('svg, .cm-editor'));
-  const scrollers = [root, ...all].filter(scrolls);
-  const reset = () => [root, ...all].forEach((e) => (e.scrollTop || e.scrollLeft) && e.scrollTo(0, 0));
+  for (const e of modal?.querySelectorAll('.modal, .modal *') ?? []) if (/auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1) bad.push(`窓が横に送れてしまう ${e.className} ${e.scrollWidth} > ${e.clientWidth}`);
+  const all = [...area.querySelectorAll('*')].filter((e) => !e.closest('svg, .cm-content'));
+  const scrollers = [area, ...all].filter(scrolls);
+  // 開いた時に、題が上へ隠れていない
+  const started = [...area.querySelectorAll('.cm-scroller')].filter((e) => visible(e) && e.scrollTop > 0);
+  if (atTop && started.length) bad.push(`開いた時に、本文が ${started[0].scrollTop}px 送られている`);
+  const reset = () => [area, ...all].forEach((e) => (e.scrollTop || e.scrollLeft) && e.scrollTo(0, 0));
   reset();
   // 先頭: 送っていない時に、欄の上端より上にある物は、指では戻れない
   for (const e of all.filter(visible)) {
-    const box = [...scrollers].reverse().find((s) => s !== e && s.contains(e)) ?? root;
+    const box = [...scrollers].reverse().find((s) => s !== e && s.contains(e)) ?? area;
     const r = e.getBoundingClientRect();
     if (r.height > 0 && r.top < box.getBoundingClientRect().top - 1) bad.push(`${label(e)} の上が切れて、戻れない（${Math.round(r.top)} < ${Math.round(box.getBoundingClientRect().top)}）`);
   }
+  // 送っていない時に、右上のボタンと重ならず、8px は空いている
+  const words = all.filter((e) => visible(e) && (e.matches('button, input, .kinko-title') || [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())));
+  for (const e of words)
+    for (const r of [...e.getClientRects()].filter((r) => r.width && r.height))
+      for (const pill of pills) if (r.right > pill.left && r.left < pill.right && r.bottom > pill.top - 8 && r.top < pill.bottom + 7.5) bad.push(`${label(e)} が、右上のボタンに重なるか近すぎる（上端 ${Math.round(r.top)}、ボタンの下端 ${Math.round(pill.bottom)}）`);
   // 全部の部品に届く
   let reached = 0;
   for (const e of area.querySelectorAll('button, input, select, textarea, audio, .kinko-prose a')) {
     if (!visible(e)) continue;
     reset();
-    for (let s = e.parentElement; s && root.contains(s); s = s.parentElement) {
+    for (let s = e.parentElement; s && area.contains(s); s = s.parentElement) {
       if (!scrolls(s)) continue;
       const [a, b] = [e.getBoundingClientRect(), s.getBoundingClientRect()];
       const end = Math.min(b.bottom, bottom);
+      const start = Math.max(b.top, top);
       if (a.bottom > end) s.scrollTop += Math.ceil(a.bottom - end);
-      else if (a.top < b.top) s.scrollTop -= Math.ceil(b.top - a.top);
+      else if (a.top < start) s.scrollTop -= Math.ceil(start - a.top);
     }
-    for (let s = e.parentElement; s && root.contains(s); s = s.parentElement) {
+    for (let s = e.parentElement; s && area.contains(s); s = s.parentElement) {
       if (!/auto|scroll/.test(getComputedStyle(s).overflowX) || s.scrollWidth <= s.clientWidth + 1) continue;
       const [a, b] = [e.getBoundingClientRect(), s.getBoundingClientRect()];
       s.scrollLeft += a.left + a.width / 2 - (b.left + b.width / 2);
@@ -192,14 +224,35 @@ const setKeyboard = (p, f, on) =>
     const s = document.documentElement.style;
     s.setProperty('--keyboard-height', `${kb}px`);
     s.setProperty('--safe-area-inset-top', `${top}px`);
+    // 本体は、iOS から受け取った位置をここへ入れる。横向きでは、余白より下に来る
+    s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
+    s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
     s.setProperty('--safe-area-inset-bottom', `${kb ? 0 : bottom}px`);
     // 本物の app.css で試す時も、キーボードの場所を塗る
     document.getElementById('keyboard').style.cssText = `position:fixed;inset:auto 0 0;height:${kb}px;background:#70747c`;
   }, [on ? f.kb : 0, f.top ?? 59, f.bottom ?? 34]);
 
+/** scenario は、金庫の状態。普段のタブで開く画面は、前に tab: を付ける */
+async function load(p, f, scenario) {
+  const [state, view = ''] = scenario.split(':').reverse();
+  await p.goto(`${server.baseUrl}/phone.html?scenario=${state}&view=${view && 'tab'}&editor=${view}&mobile=1&theme=dark&body=${f.nav ? 'is-floating-nav,has-native-chrome' : ''}&type=${view ? 'kinko-item' : ''}`);
+  await p.waitForFunction(() => window.__kinkoHarness, null, { timeout: 30_000 });
+}
+
 async function runFrame(f, index) {
   const context = await browser.newContext({ viewport: { width: f.w, height: f.h }, isMobile: true, hasTouch: true });
   const p = await context.newPage();
+  // 本体と同じく、画面を開く前から、上の余白が決まっている
+  await p.addInitScript(([top, bottom]) => {
+    const set = () => {
+      const s = document.documentElement.style;
+      s.setProperty('--safe-area-inset-top', `${top}px`);
+      s.setProperty('--safe-area-inset-bottom', `${bottom}px`);
+      s.setProperty('--native-header-top', `${Math.max(top, 12)}px`);
+      s.setProperty('--native-header-bottom', `${Math.max(top, 12) + 44}px`);
+    };
+    document.documentElement ? set() : document.addEventListener('readystatechange', set, { once: true });
+  }, [f.top ?? 59, f.bottom ?? 34]);
   const lines = [];
   const problem = (screen, message) => {
     failed++;
@@ -214,9 +267,7 @@ async function runFrame(f, index) {
   for (const [name, scenario, go, look] of SCREENS) {
     try {
       if (state !== scenario) {
-        await p.goto(`${server.baseUrl}/phone.html?scenario=${scenario}&mobile=1&theme=dark`);
-        await p.waitForFunction(() => window.__kinkoHarness, null, { timeout: 30_000 });
-        await p.evaluate((nav) => document.body.classList.add('theme-dark', ...(nav ? ['is-floating-nav'] : [])), f.nav);
+        await load(p, f, scenario);
         state = scenario;
       }
       await setKeyboard(p, f, false);
@@ -228,7 +279,7 @@ async function runFrame(f, index) {
         await p.screenshot({ path: path.join(OUT, `${index + 1}_${name}.png`) });
         continue;
       }
-      const r = await p.evaluate(inspect);
+      const r = await p.evaluate(inspect, /タブ・(ノート|分岐|長い題|本体の編集欄)/.test(name) && !f.kb);
       reached += r.reached;
       if (!r.reached) problem(name, '調べる部品が 1 つも無い');
       // 検索の結果は、送らなくても 1 件目が見える
@@ -249,9 +300,7 @@ async function runFrame(f, index) {
   // 入力欄に触れてキーボードが出た時、その欄とボタンが見える所に来る
   if (f.kb) {
     for (const [scenario, field] of [['absent', '.kinko-new-pw .kinko-field:nth-child(1) input'], ['absent', '.kinko-new-pw .kinko-field:nth-child(2) input'], ['locked', '.kinko-pw-input']]) {
-      await p.goto(`${server.baseUrl}/phone.html?scenario=${scenario}&mobile=1&theme=dark`);
-      await p.waitForFunction(() => window.__kinkoHarness);
-      await p.evaluate((nav) => document.body.classList.add('theme-dark', ...(nav ? ['is-floating-nav'] : [])), f.nav);
+      await load(p, f, scenario);
       await setKeyboard(p, f, false);
       await p.waitForTimeout(80);
       await p.tap(field);

@@ -1,14 +1,14 @@
 // 金庫の画面全体。一覧と詳細をつなぎ、ロックした瞬間に、平文の入った物を同期的に全部捨てる。
-import type { Id, ItemInfo, KinkoHost, KinkoService, KinkoUi, MenuEntry, VaultEvent, VaultPhase } from '../core/api.ts';
+import type { Id, ItemInfo, KinkoHost, KinkoService, KinkoUi, VaultEvent, VaultPhase } from '../core/api.ts';
+import { createActions } from './actions.ts';
 import { mountAuthView, type AuthViewHandle } from './auth-view.ts';
-import { importFiles } from './files.ts';
 import { mountMediaView, type MediaViewHandle } from './media-view.ts';
 import { mountHistoryView, mountMergeView, type SubViewHandle } from './merge-history-view.ts';
 import { createModalController } from './modal.ts';
 import { mountNoteView, type NewNote, type NoteViewHandle } from './note-view.ts';
 import { mountSettingsView, type SettingsViewHandle } from './settings-view.ts';
 import { mountSidebar, itemIcon, type ListHandle } from './sidebar.ts';
-import { clearEl, displayName, el, extensionTag, formatAgo, getErrorMessage, icon, isTextItem, lockNote, shortName, textButton, wipeEl } from './types.ts';
+import { clearEl, el, extensionTag, formatAgo, icon, isTextItem, lockNote, shortName, textButton, wipeEl } from './types.ts';
 
 /** いま右側（狭い画面では手前）に出している物 */
 type Detail =
@@ -35,26 +35,35 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
   const root = el('div', 'kinko-root');
   root.classList.toggle('kinko-is-mobile', host.mobile);
   const content = el('div', 'kinko-content');
-  const modalHost = el('div', 'kinko-modal-host');
-  modalHost.hidden = true;
   const cover = el('div', 'kinko-cover');
   cover.hidden = true;
   cover.append(icon(host, 'lock'), el('div', '', '金庫の中身を隠しています'));
-  // 取り込みのファイル選び。押した流れの中で開かないと、iPhone では開かない
-  const picker = el('input', 'kinko-picker');
-  picker.type = 'file';
-  picker.multiple = true;
-  picker.tabIndex = -1;
-  let pickInto: Id | null = null;
-  root.append(content, modalHost, cover, picker);
-  container.append(root);
-  const modal = createModalController(modalHost, host);
-
+  const modal = createModalController(host);
   const getGeneration = (): number => generation;
+  const actions = createActions(
+    service,
+    host,
+    modal,
+    {
+      open: (id, edit) => void open(id, edit),
+      newNote: (into) => void newNote(into),
+      openMerge,
+      openHistory,
+      showing: (id) => detailId() === id,
+      save: async () => (host.saveAll ? host.saveAll() : detail.kind === 'note' ? detail.view.flush() : undefined),
+      removed() {
+        const id = detailId();
+        if (!id || service.item(id)) return;
+        setPane('list');
+        showHome();
+      },
+    },
+    getGeneration,
+  );
+  const { change, chooseFiles, takeFiles, addEntries, exportItem } = actions;
+  root.append(content, cover, actions.picker);
+  container.append(root);
   const live = (gen: number): boolean => !destroyed && gen === generation && service.phase() === 'unlocked';
-  const fail = (gen: number, e: unknown, fallback: string): void => {
-    if (!destroyed && gen === generation) host.notice(getErrorMessage(e, fallback));
-  };
   const setPane = (pane: 'list' | 'detail'): void => void (root.dataset.pane = pane);
   setPane('list');
 
@@ -189,137 +198,9 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     setPane('detail');
   }
 
-  // ---- 項目の操作 ----
-
-  /** 金庫を変える操作を行い、失敗だけを知らせる */
-  async function change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean> {
-    const gen = generation;
-    try {
-      await run();
-      if (!live(gen)) return false;
-      if (done) host.notice(done);
-      return true;
-    } catch (e) {
-      fail(gen, e, failed);
-      return false;
-    }
-  }
-  async function takeFiles(parentId: Id | null, files: File[]): Promise<void> {
-    const gen = generation;
-    try {
-      const made = await importFiles(service, parentId, files);
-      if (!live(gen)) return;
-      host.notice(`${made.length} 件を取り込みました。元のファイルは消していません。`);
-      if (made.length === 1) await open(made[0]!.id);
-    } catch (e) {
-      fail(gen, e, '取り込めませんでした。');
-    }
-  }
-  function chooseFiles(parentId: Id | null, accept = ''): void {
-    pickInto = parentId;
-    picker.accept = accept;
-    picker.value = '';
-    picker.click();
-  }
-  picker.addEventListener('change', () => {
-    const files = [...(picker.files ?? [])];
-    picker.value = '';
-    if (files.length && service.phase() === 'unlocked') void takeFiles(pickInto, files);
-  });
-  async function createFolder(parentId: Id | null): Promise<void> {
-    const name = await modal.prompt({ title: '新規フォルダー', label: 'フォルダーの名前', confirmLabel: '作る' });
-    if (name) await change(() => service.createFolder(parentId, name), '', 'フォルダーを作れませんでした。');
-  }
-  async function rename(item: ItemInfo): Promise<void> {
-    // .md は一覧で省いているので、ここでも見せずに、保存する時に付け直す
-    const shown = displayName(item);
-    const ext = item.name.slice(shown.length);
-    const next = await modal.prompt({ title: '名前を変更', label: '新しい名前', initialValue: shown, confirmLabel: '変更する' });
-    if (next && next !== shown) await change(() => service.rename(item.id, next + (ext && !next.toLowerCase().endsWith(ext.toLowerCase()) ? ext : '')), '', '名前を変えられませんでした。');
-  }
-  async function move(item: ItemInfo): Promise<void> {
-    const gen = generation;
-    const items = service.items();
-    const inside = new Set<Id>([item.id]);
-    for (let size = 0; size !== inside.size; ) {
-      size = inside.size;
-      for (const i of items) if (i.parentId && inside.has(i.parentId)) inside.add(i.id);
-    }
-    const byId = new Map(items.map((i) => [i.id, i]));
-    const path = (i: ItemInfo): string => {
-      const up = i.parentId ? byId.get(i.parentId) : null;
-      return up ? `${path(up)} › ${i.name}` : i.name;
-    };
-    const folders = items
-      .filter((i) => i.kind === 'folder' && !inside.has(i.id) && i.id !== item.parentId)
-      .map((i) => ({ label: path(i), icon: 'folder', value: i.id as Id | null }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'ja', { numeric: true }));
-    if (item.parentId !== null) folders.unshift({ label: '最上位', icon: 'home', value: null });
-    if (!folders.length) return host.notice('移動先のフォルダーがありません。「＋」からフォルダーを作れます。');
-    const to = await host.pick('移動先のフォルダー', folders);
-    if (to !== undefined && live(gen)) await change(() => service.move(item.id, to), '移動しました。', '移動できませんでした。');
-  }
-  async function remove(item: ItemInfo): Promise<void> {
-    const days = host.settings().retentionDays;
-    const ok = await modal.confirm({
-      title: 'ごみ箱へ移動',
-      message: item.kind === 'folder' ? `「${item.name}」を、中身ごとごみ箱へ移動します。` : `「${displayName(item)}」をごみ箱へ移動します。`,
-      warning: days ? `一覧の下の「ごみ箱」から戻せます。${days} 日ほど過ぎると、戻せなくなります。` : '一覧の下の「ごみ箱」から戻せます。',
-      confirmLabel: 'ごみ箱へ移動',
-      danger: true,
-    });
-    if (!ok || service.phase() !== 'unlocked') return;
-    if (!(await change(() => service.remove(item.id), 'ごみ箱へ移動しました。', '移動できませんでした。'))) return;
-    const id = detailId();
-    if (id && !service.item(id)) {
-      setPane('list');
-      showHome();
-    }
-  }
-  async function exportItem(item: ItemInfo): Promise<void> {
-    const ok = await modal.confirm({
-      title: '端末へ書き出す（平文）',
-      message: `「${displayName(item)}」を、暗号化を外して端末へ書き出します。`,
-      warning: '書き出したファイルは、誰でも開けます。使い終わったら、端末から消してください。',
-      confirmLabel: '平文のまま書き出す',
-      danger: true,
-    });
-    if (!ok || service.phase() !== 'unlocked') return;
-    await change(
-      async () => {
-        const data = await service.read(item.id);
-        await host.exportFile(item.name, item.mime ?? 'application/octet-stream', data);
-        data.fill(0);
-      },
-      '書き出しました。',
-      '書き出せませんでした。',
-    );
-  }
-  const addEntries = (into: Id | null): MenuEntry[] => [
-    { title: into ? 'ここに新規ノート' : '新規ノート', icon: 'file-plus', run: () => void newNote(into) },
-    { title: into ? 'ここに写真を追加' : '写真を追加', icon: 'image-plus', run: () => chooseFiles(into, 'image/*') },
-    { title: into ? 'ここにファイルを取り込む' : 'ファイルを取り込む', icon: 'import', run: () => chooseFiles(into) },
-    { title: into ? 'ここに新規フォルダー' : '新規フォルダー', icon: 'folder-plus', run: () => void createFolder(into) },
-  ];
   function itemMenu(item: ItemInfo, at: MouseEvent | HTMLElement): void {
-    const now = service.item(item.id);
-    if (!now) return;
-    const file = now.kind === 'file';
-    host.menu(at, [
-      ...(now.conflict ? ([{ title: '分岐を統合', icon: 'git-merge', tone: 'warn', run: () => openMerge(now.id) }, 'line'] as MenuEntry[]) : []),
-      ...(file ? [] : ([...addEntries(now.id), 'line'] as MenuEntry[])),
-      ...(file && isTextItem(now) && detailId() !== now.id ? [{ title: '編集で開く', icon: 'square-pen', run: () => void open(now.id, true) }] : []),
-      { title: '名前を変更', icon: 'pencil', run: () => void rename(now) },
-      { title: 'フォルダーへ移動', icon: 'folder-input', run: () => void move(now) },
-      ...(file
-        ? [
-            { title: '版の履歴', icon: 'history', run: () => openHistory(now.id) },
-            { title: '端末へ書き出す（平文）', icon: 'share', run: () => void exportItem(now) },
-          ]
-        : []),
-      'line',
-      { title: 'ごみ箱へ移動', icon: 'trash-2', tone: 'danger', run: () => void remove(now) },
-    ]);
+    const entries = actions.itemEntries(item);
+    if (entries.length) host.menu(at, entries);
   }
   function moreMenu(at: HTMLElement): void {
     const count = service.warnings().length;
@@ -352,8 +233,6 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     host.closePopups();
     // 先に文字を消す。外した要素への参照がどこかに残っていても、名前や本文は読めない
     wipeEl(content);
-    wipeEl(modalHost);
-    modal.closeAllSync();
     dropDetail();
     list?.destroy();
     auth?.destroy();
@@ -427,8 +306,8 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     root.classList.toggle('kinko-is-short', height > 0 && height < 480);
     const active = root.ownerDocument.activeElement;
     if (!shrunk || !active || !root.contains(active)) return;
-    if (active.closest('.kinko-form, .kinko-modal')) {
-      active.closest('form, .kinko-modal')?.querySelector('button[type="submit"], .kinko-modal-footer')?.scrollIntoView({ block: 'nearest' });
+    if (active.closest('.kinko-form')) {
+      active.closest('form')?.querySelector('button[type="submit"]')?.scrollIntoView({ block: 'nearest' });
       active.scrollIntoView({ block: 'nearest' });
     } else if (detail.kind === 'note') detail.view.reveal();
   });
@@ -449,6 +328,10 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
       if (on) host.closePopups();
     },
     open: (id) => void open(id),
+    findTag(tag) {
+      setPane('list');
+      list?.search(tag);
+    },
     commands() {
       if (phase !== 'unlocked' || covered) return {};
       return {
@@ -458,6 +341,11 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
           setPane('list');
           list?.search();
         },
+        trash() {
+          setPane('list');
+          list?.showTrash();
+        },
+        settings: () => void openSettings(),
         ...(detail.kind === 'note' && detail.view.commands()),
       };
     },

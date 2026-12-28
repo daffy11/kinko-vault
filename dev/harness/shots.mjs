@@ -229,22 +229,22 @@ const desk = async ({ p, h, press, text, menu, status, open, body, names, goto }
   ok('金庫の中の画像とリンク、外部のリンク');
 
   await menu('追加', '新規フォルダー');
-  await p.fill('.kinko-modal .kinko-input', '極秘フォルダー');
+  await p.fill('.modal .kinko-input', '極秘フォルダー');
   await text('作る');
   await p.waitForFunction(() => window.__kinkoHarness.getService().items().some((i) => i.name === '極秘フォルダー'));
   await menu('このノートの操作', 'フォルダーへ移動');
   await p.click('.suggestion-item:has-text("極秘フォルダー")');
   await p.waitForFunction(() => ((s) => s.item(s.items().find((i) => i.name === '移行チェックリスト.md').parentId)?.name === '極秘フォルダー')(window.__kinkoHarness.getService()));
   await menu('このノートの操作', '名前を変更');
-  assert.equal(await p.inputValue('.kinko-modal .kinko-input'), '移行チェックリスト');
-  await p.fill('.kinko-modal .kinko-input', '改名したメモ');
+  assert.equal(await p.inputValue('.modal .kinko-input'), '移行チェックリスト');
+  await p.fill('.modal .kinko-input', '改名したメモ');
   await text('変更する');
   await p.waitForFunction(() => document.querySelector('.kinko-bar-title').textContent === '改名したメモ');
   await menu('このノートの操作', '端末へ書き出す');
   await text('平文のまま書き出す');
   await p.waitForFunction(() => window.__kinkoHarness.getLastExport()?.name === '改名したメモ.md');
   await menu('このノートの操作', 'ごみ箱へ移動');
-  await p.click('.kinko-modal .mod-warning');
+  await p.click('.modal .mod-warning');
   await p.waitForSelector('.kinko-home');
   await p.click('.kinko-trash-row');
   await p.click('.kinko-trash-item:has-text("改名したメモ") .kinko-btn');
@@ -258,7 +258,7 @@ const desk = async ({ p, h, press, text, menu, status, open, body, names, goto }
   await h('openSettings');
   await p.waitForSelector('.kinko-callout-warn .kinko-btn');
   await p.click('.kinko-callout-warn .kinko-btn');
-  await p.click('.kinko-modal .mod-cta');
+  await p.click('.modal .mod-cta');
   await p.waitForFunction(() => !document.querySelector('.kinko-callout-warn'));
   ok('巻き戻りの警告を出し、承知すると消える');
 };
@@ -268,7 +268,7 @@ const phone = async ({ p, h, press, text, menu, status, open, names, goto }, ok)
   await open('アカウントと秘密メモ.md', '.kinko-secret');
   await press('APIトークン をコピー');
   assert.match(await p.textContent('.kinko-secret-status'), /自動では消えません/);
-  await press('一覧へ戻る');
+  await press('戻る');
   const search = async (q, want) => {
     await p.fill('.kinko-search-input', q);
     await p.waitForFunction((n) => document.querySelector('.kinko-list').textContent.includes(n), want);
@@ -300,7 +300,7 @@ const phone = async ({ p, h, press, text, menu, status, open, names, goto }, ok)
   await p.evaluate(() => (document.querySelector('.kinko-list').scrollTop = 200));
   await p.evaluate(() => [...document.querySelectorAll('.kinko-row')].find((r) => r.textContent.includes('音声メモ')).querySelector('.kinko-row-main').click());
   await p.waitForSelector('.kinko-audio-player');
-  await press('一覧へ戻る');
+  await press('戻る');
   assert.equal(await top(), 200, '一覧の位置が戻らない');
   await p.setViewportSize(PHONE);
 
@@ -344,7 +344,7 @@ const phone = async ({ p, h, press, text, menu, status, open, names, goto }, ok)
   await press('閲覧');
   await p.waitForSelector('.kinko-secret');
   await status('saved');
-  await press('一覧へ戻る');
+  await press('戻る');
   assert.ok((await names()).includes('無題'));
   ok('編集バー: チェックリスト・箇条書き・元に戻す・秘密の値');
 };
@@ -383,8 +383,8 @@ const shoot = (theme, width) => async ({ p, h, press, text, menu, open, goto }, 
   await p.click('.kinko-history-row >> nth=1');
   await p.waitForSelector('.kinko-history-content .kinko-merge-pre');
   await take('履歴');
-  await press('一覧へ戻る');
-  if (width < 760) await press('一覧へ戻る');
+  await press('戻る');
+  if (width < 760) await press('戻る');
   await p.fill('.kinko-search-input', 'たんまつ');
   await p.waitForSelector('.kinko-hit .kinko-mark');
   await take('検索');

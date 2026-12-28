@@ -1,10 +1,12 @@
 // 一覧と検索。フォルダーは開閉だけ、項目の操作は長押し・右クリック・「⋯」のメニューにまとめる。
 import type { Id, ItemInfo, KinkoHost, KinkoService, Range, SearchHit, TagInfo } from '../core/api.ts';
 import {
+  badges,
   clearEl,
   displayName,
   el,
   extensionTag,
+  folderPath,
   formatAgo,
   getErrorMessage,
   icon,
@@ -15,6 +17,7 @@ import {
   isPdfMime,
   isTextItem,
   isVideoMime,
+  pressable,
   setIconButton,
   shortName,
   textButton,
@@ -170,17 +173,6 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
       .filter((i) => i.kind === 'file')
       .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.modifiedAt - a.modifiedAt);
   }
-  function folderPath(item: ItemInfo): string {
-    const names: string[] = [];
-    for (let p = item.parentId, n = 0; p && n < 64; n++) {
-      const f = service.item(p);
-      if (!f) break;
-      names.unshift(f.name);
-      p = f.parentId;
-    }
-    return names.join(' › ');
-  }
-
   function render(): void {
     if (isStale()) return;
     const scroll = list.scrollTop;
@@ -242,52 +234,11 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
     chips.scrollLeft = scroll;
   }
 
-  function badges(item: ItemInfo): HTMLElement[] {
-    const out: HTMLElement[] = [];
-    const ext = extensionTag(item);
-    if (ext) out.push(el('span', 'kinko-ext', ext));
-    if (item.conflict) out.push(el('span', 'kinko-badge kinko-badge-warn', '分岐'));
-    if (item.orphan) out.push(el('span', 'kinko-badge', '迷子'));
-    if (item.kind === 'file' && service.revisions(item.id).find((r) => r.revId === item.revId)?.available === false) out.push(el('span', 'kinko-badge', '同期待ち'));
-    return out;
-  }
   /** 押す・長押し・右クリック・「⋯」を付ける */
   function wire(row: HTMLElement, main: HTMLElement, item: ItemInfo, open: () => void): void {
     row.dataset.itemId = item.id;
     row.dataset.kind = item.kind;
-    let press: number | null = null;
-    let held = false;
-    let from = [0, 0];
-    const cancel = (): void => {
-      if (press !== null) window.clearTimeout(press);
-      press = null;
-    };
-    main.addEventListener('pointerdown', (e) => {
-      held = false;
-      if (e.pointerType === 'mouse') return;
-      from = [e.clientX, e.clientY];
-      cancel();
-      press = window.setTimeout(() => {
-        press = null;
-        held = true;
-        on.itemMenu(item, row);
-      }, 480);
-    });
-    main.addEventListener('pointermove', (e) => {
-      if (press !== null && Math.hypot(e.clientX - from[0]!, e.clientY - from[1]!) > 8) cancel();
-    });
-    for (const type of ['pointerup', 'pointercancel', 'pointerleave'] as const) main.addEventListener(type, cancel);
-    // 長押しでメニューを出した後に、指を離した分を「押した」と数えない
-    main.addEventListener('touchend', (e) => held && e.preventDefault());
-    main.addEventListener('click', () => {
-      if (!held) open();
-      held = false;
-    });
-    row.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      cancel();
-      if (!held) on.itemMenu(item, e);
-    });
+    pressable(main, row, open, (at) => on.itemMenu(item, at));
     const more = iconButton(host, 'more-horizontal', `${displayName(item)} の操作`, () => on.itemMenu(item, more));
     more.classList.add('kinko-row-more');
     row.append(more);
@@ -314,7 +265,7 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
           item.kind === 'folder' ? icon(host, open ? 'chevron-down' : 'chevron-right', 'kinko-chev') : el('span', 'kinko-chev'),
           icon(host, itemIcon(item, open)),
           el('span', 'kinko-name', shortName(item)),
-          ...badges(item),
+          ...badges(service, item),
         );
         row.append(main);
         wire(row, main, item, () => {
@@ -357,9 +308,9 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
     const line = el('span', 'kinko-hit-title');
     const name = el('span', 'kinko-name');
     name.append(marked(shortName(item), hit?.marks(shortName(item)) ?? []));
-    line.append(name, ...badges(item));
+    line.append(name, ...badges(service, item));
     const meta = el('span', 'kinko-hit-meta');
-    const path = folderPath(item);
+    const path = folderPath(service, item);
     if (path) meta.append(marked(path, hit?.marks(path) ?? []), ' ・ ');
     meta.append(formatAgo(item.modifiedAt));
     body.append(line, meta);

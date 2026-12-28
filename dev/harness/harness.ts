@@ -3,7 +3,12 @@ import type { KdfParams } from '../../src/core/crypto.ts';
 import { sodiumKdf } from '../../src/core/kdf.ts';
 import { createKinkoService } from '../../src/core/service.ts';
 import { MemoryLocalState, MemoryStorage } from '../../src/core/storage.ts';
+import { mountAuthView } from '../../src/ui/auth-view.ts';
 import { mountKinko } from '../../src/ui/index.ts';
+import { createItemScreen, type ItemScreen } from '../../src/ui/item-view.ts';
+import { createOwnEditor } from '../../src/ui/own-editor.ts';
+import { mountSearchSection } from '../../src/ui/search-section.ts';
+import { mountTree } from '../../src/ui/tree.ts';
 import { makeSamplePdf, makeSamplePng, makeSampleWav } from './fixtures.ts';
 import { setHarnessIcon } from './icons.ts';
 
@@ -56,6 +61,8 @@ interface HarnessController {
   setCover(on: boolean): void;
   openItemByName(name: string): boolean;
   openSettings(): void;
+  /** 解除の窓（main.ts の unlock と同じ組み方） */
+  openUnlock(): void;
   getLastNotice(): string;
   getAllNotices(): string[];
   clearNotices(): void;
@@ -112,6 +119,7 @@ async function boot(): Promise<void> {
   let pdfjsCache: unknown = null;
   let endCopy: ((result: CopyEnd) => void) | null = null;
   const popups = new Set<HTMLElement>();
+  const sheets = new Set<() => void>();
   const closePopups = (): void => {
     for (const p of popups) p.remove();
     popups.clear();
@@ -167,7 +175,7 @@ async function boot(): Promise<void> {
 
   const host: KinkoHost = {
     mobile,
-    settings: () => ({ idleMinutes: 5, hideSeconds: 60, retentionDays: 30 }),
+    settings: () => ({ idleMinutes: 5, hideSeconds: 60, retentionDays: 30, openIn: params.get('open') === 'read' ? 'read' : 'edit' }),
     notice: showToast,
     async copySecret(text) {
       clipboardText = text;
@@ -194,7 +202,52 @@ async function boot(): Promise<void> {
           box.append(row);
         }
       }),
-    closePopups,
+    sheet({ title, onClose }) {
+      // Obsidian の Modal と同じ入れ子とクラス名
+      const container = document.createElement('div');
+      container.className = 'modal-container mod-dim';
+      const bg = document.createElement('div');
+      bg.className = 'modal-bg';
+      const modal = document.createElement('div');
+      modal.className = 'modal kinko-sheet';
+      const x = document.createElement('div');
+      x.className = 'modal-header-button mod-raised clickable-icon';
+      x.setAttribute('aria-label', '閉じる');
+      setHarnessIcon(x, 'x');
+      const header = document.createElement('div');
+      header.className = 'modal-header';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'modal-title';
+      titleEl.textContent = title;
+      header.append(titleEl);
+      const contentEl = document.createElement('div');
+      contentEl.className = 'modal-content';
+      const body = document.createElement('div');
+      body.className = `kinko-root${mobile ? ' kinko-is-mobile' : ''}`;
+      contentEl.append(body);
+      modal.append(x, header, contentEl);
+      container.append(bg, modal);
+      document.body.append(container);
+      const onKey = (e: KeyboardEvent): void => void (e.key === 'Escape' && close());
+      let open = true;
+      const close = (): void => {
+        if (!open) return;
+        open = false;
+        document.removeEventListener('keydown', onKey, true);
+        sheets.delete(close);
+        container.remove();
+        onClose();
+      };
+      sheets.add(close);
+      document.addEventListener('keydown', onKey, true);
+      x.addEventListener('click', close);
+      bg.addEventListener('click', close);
+      return { body, close };
+    },
+    closePopups() {
+      closePopups();
+      for (const close of [...sheets]) close();
+    },
     showLock(onLock) {
       const actions = document.querySelector('.view-actions');
       if (!actions) return false;
@@ -209,7 +262,21 @@ async function boot(): Promise<void> {
       }
       return true;
     },
-    createEditor: () => null,
+    // ?editor=native: 中身は自前の編集欄のまま、入れ子とクラス名だけを、本体の編集部品と同じにする（余白の規則を試すため）
+    createEditor(parent, options) {
+      if (params.get('editor') !== 'native') return null;
+      const made = createOwnEditor(parent, options, { ...host, mobile: false });
+      const box = parent.querySelector<HTMLElement>('.kinko-own-editor')!;
+      const source = document.createElement('div');
+      source.className = 'markdown-source-view cm-s-obsidian mod-cm6 is-live-preview';
+      box.className = 'kinko-obsidian-editor';
+      source.append(...box.childNodes);
+      box.append(source);
+      Object.assign(source.querySelector<HTMLElement>('.cm-scroller')!.style, { flexWrap: 'wrap', alignContent: 'flex-start' });
+      source.querySelector<HTMLElement>('.kinko-head-slot')!.style.flex = '0 0 100%';
+      source.querySelector<HTMLElement>('.cm-content')!.style.cssText += ';width:100%;flex:0 0 100% !important';
+      return made;
+    },
     async exportFile(name: string, mime: string, data: Uint8Array): Promise<void> {
       lastExport = { name, mime, size: data.byteLength };
     },
@@ -403,7 +470,58 @@ async function boot(): Promise<void> {
   const appEl = document.getElementById('app');
   if (!appEl) throw new Error('#app が見つかりません');
 
-  const ui = mountKinko(appEl, devA.service, host);
+  const ui = params.get('view') === 'tab' ? await mountTab() : mountKinko(appEl, devA.service, host);
+
+  /** 普段のタブで開いた画面と、サイドバーの木・標準の検索の欄（#side と #find があれば） */
+  async function mountTab(): Promise<KinkoUi> {
+    const { service } = devA;
+    const unlock = (): void => void service.unlock(DEMO_PW);
+    const named = (name: string): string | undefined => service.items().find((i) => i.name === name)?.id;
+    // 作っている途中にも changed が来る
+    let made: ItemScreen | null = null;
+    const screen: ItemScreen = createItemScreen(appEl!, service, host, {
+      unlock,
+      open: (id) => void screen.show({ id }),
+      openTag: () => undefined,
+      exportItem: () => undefined,
+      changed: () => document.querySelector('.view-header-title')?.replaceChildren(made?.title() || '金庫'),
+    });
+    made = screen;
+    const side = document.getElementById('side');
+    if (side) {
+      const box = document.createElement('div');
+      box.className = `kinko-tree${mobile ? ' kinko-is-mobile' : ''}`;
+      side.prepend(box);
+      const tree = mountTree(box, service, host, { open: true, expanded: new Set() }, {
+        open: (id) => void screen.show({ id }),
+        itemMenu: (item, at) => host.menu(at, [{ title: `操作: ${item.name}`, icon: 'pencil' }]),
+        rootMenu: (at) => host.menu(at, [{ title: '新規ノート', icon: 'file-plus', run: () => void screen.show({ parentId: null, name: '' }) }]),
+        addMenu: (at) => host.menu(at, [{ title: '新規ノート', icon: 'file-plus', run: () => void screen.show({ parentId: null, name: '' }) }]),
+        unlock,
+        lock: () => service.lock(),
+        importFiles: () => undefined,
+        move: (id, to) => void service.move(id, to),
+        sort: () => 'alphabetical',
+        resized: () => undefined,
+      });
+      service.on((ev) => ev.type !== 'progress' && tree.refresh());
+    }
+    const find = document.getElementById('find');
+    if (find) {
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.setAttribute('aria-label', '標準の検索');
+      const box = document.createElement('div');
+      box.className = `kinko-search-section${mobile ? ' kinko-is-mobile' : ''}`;
+      find.append(input, box);
+      const section = mountSearchSection(box, service, host, { open: (id) => void screen.show({ id }), unlock });
+      input.addEventListener('input', () => section.search(input.value));
+    }
+    const first = params.get('item') ?? 'アカウントと秘密メモ.md';
+    const id = service.phase() === 'unlocked' ? named(first) : undefined;
+    if (id) await screen.show({ id });
+    return screen;
+  }
 
   if (showDevBar) {
     const bar = document.getElementById('harness-bar');
@@ -439,6 +557,13 @@ async function boot(): Promise<void> {
       if (!found) return false;
       ui.open(found.id);
       return true;
+    },
+    openUnlock(): void {
+      const { service } = devA;
+      const phase = service.phase() === 'absent' ? 'absent' : 'locked';
+      const sheet = host.sheet({ title: phase === 'absent' ? '金庫を作る' : '金庫を開く', onClose: () => auth.destroy() });
+      sheet.body.closest('.modal')!.classList.add('kinko-unlock', ...(phase === 'absent' ? ['mod-create'] : []));
+      const auth = mountAuthView(sheet.body, phase, service, host, () => 0, true);
     },
     openSettings(): void {
       document.querySelector<HTMLElement>('.kinko-more')?.click();

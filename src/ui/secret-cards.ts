@@ -1,0 +1,106 @@
+// 編集中も、```secret の欄は伏せたカードで見せる。Obsidian の編集部品と自前の編集欄の、両方に差し込む。
+//
+// 開くのは、鉛筆を押した時と、カーソルが欄の中にある時（書いている間）だけ。離れると、また伏せる。
+import { Prec, RangeSetBuilder, StateField, type EditorState, type Extension, type Text } from '@codemirror/state';
+import { Decoration, EditorView, keymap, WidgetType, type DecorationSet } from '@codemirror/view';
+import type { EditorOptions } from '../core/api.ts';
+
+interface Block {
+  from: number;
+  to: number;
+  raw: string;
+}
+/** 閉じてある ```secret の欄。書きかけ（閉じていない）の欄は、伏せずに見せる */
+function blocks(doc: Text): Block[] {
+  const out: Block[] = [];
+  if (!/^ {0,3}(?:`{3,}|~{3,})[ \t]*secret/m.test(doc.toString())) return out;
+  let fence: { from: number; mark: string; secret: boolean; body: number } | null = null;
+  for (let n = 1; n <= doc.lines; n++) {
+    const line = doc.line(n);
+    if (!fence) {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/.exec(line.text);
+      if (m) fence = { from: line.from, mark: m[1]!, secret: m[2] === 'secret', body: line.to + 1 };
+    } else if (new RegExp(`^ {0,3}\\${fence.mark[0]!}{${fence.mark.length},}[ \\t]*$`).test(line.text)) {
+      if (fence.secret) out.push({ from: fence.from, to: line.to, raw: doc.sliceString(fence.body, Math.max(fence.body, line.from - 1)) });
+      fence = null;
+    }
+  }
+  return out;
+}
+
+class Card extends WidgetType {
+  private readonly raw: string;
+  private readonly render: EditorOptions['secretCard'];
+  private readonly open: (view: EditorView, box: HTMLElement) => void;
+  private readonly cleanups = new WeakMap<HTMLElement, () => void>();
+  constructor(raw: string, render: EditorOptions['secretCard'], open: (view: EditorView, box: HTMLElement) => void) {
+    super();
+    this.raw = raw;
+    this.render = render;
+    this.open = open;
+  }
+  override eq(other: Card): boolean {
+    return other.raw === this.raw;
+  }
+  override toDOM(view: EditorView): HTMLElement {
+    // 高さを外側の余白で変えると、編集欄の位置の計算とずれる。余白は内側に持つ
+    const box = document.createElement('div');
+    box.className = 'kinko-secret-slot';
+    const card = this.render(this.raw, () => this.open(view, box));
+    box.append(card.el);
+    this.cleanups.set(box, card.destroy);
+    return box;
+  }
+  override destroy(box: HTMLElement): void {
+    this.cleanups.get(box)?.();
+    box.replaceChildren();
+  }
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/** カーソルや選択の端が、欄の内側にあるか */
+const inside = (state: EditorState, b: Block): boolean => state.selection.ranges.some((r) => (r.anchor > b.from && r.anchor < b.to) || (r.head > b.from && r.head < b.to));
+
+export function secretCards(render: EditorOptions['secretCard']): Extension {
+  /** 欄の 1 行目の終わりへ、カーソルを入れる */
+  function open(view: EditorView, box: HTMLElement): void {
+    const from = view.posAtDOM(box);
+    const block = view.state.field(mine).blocks.find((b) => b.from === from);
+    if (!block) return;
+    const first = view.state.doc.line(view.state.doc.lineAt(from).number + 1);
+    view.dispatch({ selection: { anchor: Math.min(first.to, block.to - 1) }, scrollIntoView: true });
+    view.focus();
+  }
+  const compute = (state: EditorState, known?: Block[]): { blocks: Block[]; deco: DecorationSet } => {
+    const all = known ?? blocks(state.doc);
+    const set = new RangeSetBuilder<Decoration>();
+    for (const b of all) if (!inside(state, b)) set.add(b.from, b.to, Decoration.replace({ widget: new Card(b.raw, render, open), block: true }));
+    return { blocks: all, deco: set.finish() };
+  };
+  const mine = StateField.define<{ blocks: Block[]; deco: DecorationSet }>({
+    create: (state) => compute(state),
+    update(value, tr) {
+      if (tr.docChanged) return compute(tr.state);
+      return tr.selection && value.blocks.length ? compute(tr.state, value.blocks) : value;
+    },
+    provide: (f) => [EditorView.decorations.from(f, (v) => v.deco), EditorView.atomicRanges.of((view) => view.state.field(f, false)?.deco ?? Decoration.none)],
+  });
+  /** 伏せたカードの隣で消すと、カードごと消えてしまう。消す代わりに、欄を開いて中へ入る */
+  const enter = (view: EditorView, side: 'from' | 'to'): boolean => {
+    const { main } = view.state.selection;
+    const block = main.empty && view.state.field(mine).blocks.find((b) => b[side] === main.head);
+    if (!block) return false;
+    const at = side === 'to' ? view.state.doc.lineAt(block.to).from - 1 : view.state.doc.lineAt(block.from).to + 1;
+    view.dispatch({ selection: { anchor: Math.max(block.from + 1, Math.min(at, block.to - 1)) }, scrollIntoView: true });
+    return true;
+  };
+  return Prec.highest([
+    mine,
+    keymap.of([
+      { key: 'Backspace', run: (view) => enter(view, 'to') },
+      { key: 'Delete', run: (view) => enter(view, 'from') },
+    ]),
+  ]);
+}

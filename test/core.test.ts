@@ -207,6 +207,28 @@ test('同じ端末の古い版からの保存も、上書きせず分岐にな�
   assert.ok(m.text!.includes('窓1') && m.text!.includes('窓2') && !m.clean);
 });
 
+test('書いている間に、名前や場所だけが変わっても分岐にせず、両方の変更を残す。本文も変わっていれば分岐にする', async () => {
+  const [a, b] = await pair();
+  const id = await a.svc.createFile(null, 'メモ.md', null, encodeText('はじめ'));
+  const base = a.svc.item(id)!.revId;
+  // 自分で名前を変えた
+  await a.svc.rename(id, '新しい題.md');
+  assert.equal(a.svc.sameContent(id, base, a.svc.item(id)!.revId), true);
+  const next = await a.svc.write(id, base, encodeText('はじめと続き'));
+  assert.deepEqual([a.svc.item(id)!.name, a.svc.item(id)!.conflict, await a.svc.readText(id)], ['新しい題.md', false, 'はじめと続き']);
+  // 別の端末がフォルダーへ移した
+  await sync(a, b);
+  const folder = await b.svc.createFolder(null, '箱');
+  await b.svc.move(id, folder);
+  await sync(a, b);
+  await a.svc.write(id, next, encodeText('移された後の続き'));
+  assert.deepEqual([a.svc.item(id)!.parentId, a.svc.item(id)!.conflict, await a.svc.readText(id)], [folder, false, '移された後の続き']);
+  // 本文も変わっていれば、今までどおり分岐にして両方を残す
+  await a.svc.write(id, next, encodeText('古い版からの別の文'));
+  assert.equal(a.svc.item(id)!.conflict, true);
+  assert.deepEqual(await textsOf(a, id), ['古い版からの別の文', '移された後の続き'].sort());
+});
+
 test('乱数の編集と途切れる同期で、版が 1 つも失われず、両端末が一致する', async () => {
   let seed = 7;
   const rnd = (): number => {
@@ -945,11 +967,10 @@ test('保存できない書きかけ: 暗号化して端末に退避し、次に
   await sync(a, b);
   const events: unknown[] = [];
   a.svc.on((ev) => ev.type === 'drafts' && events.push(ev));
-  await a.svc.stash({ id, baseRevId: base }, encodeText('途中 1'));
   await a.svc.stash({ id, baseRevId: base }, encodeText('途中 2 ひみつ'));
   await a.svc.stash({ name: '新しいノート.md', parentId: null }, encodeText('まだ無いノート'));
   a.svc.lock();
-  assert.equal(a.local.data!.drafts!.length, 2, '同じノートの書きかけは、最後の物だけ');
+  assert.equal(a.local.data!.drafts!.length, 2);
   assert.doesNotMatch(JSON.stringify(a.local.data), /途中|ひみつ|まだ無い|新しいノート/);
   await a.svc.unlock(PW);
   assert.equal(await a.svc.readText(id), '途中 2 ひみつ');
@@ -981,6 +1002,19 @@ test('保存できない書きかけ: 暗号化して端末に退避し、次に
   a.storage.write = write;
   await a.svc.unlock(PW2);
   assert.equal(await a.svc.readText(id), 'まだ書けない');
+});
+
+test('同じノートを 2 か所で書きかけていた時は、両方を退避し、分岐として両方を戻す', async () => {
+  const [a] = await pair();
+  const id = await a.svc.createFile(null, 'x.md', null, encodeText('初め'));
+  const baseRevId = a.svc.item(id)!.revId;
+  for (const text of ['片方', 'もう片方']) await a.svc.stash({ id, baseRevId }, encodeText(text));
+  a.svc.lock();
+  await a.svc.unlock(PW);
+  const heads = a.svc.revisions(id).filter((r) => r.head);
+  assert.deepEqual((await Promise.all(heads.map((r) => a.svc.readText(id, r.revId)))).sort(), ['もう片方', '片方'].sort());
+  assert.equal(a.svc.item(id)!.conflict, true);
+  assert.deepEqual(a.local.data!.drafts, []);
 });
 
 test('2 台で別々にパスワードを変えたら知らせ、もう一度変えると 1 つになる', async () => {

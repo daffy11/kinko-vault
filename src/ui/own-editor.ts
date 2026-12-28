@@ -7,6 +7,7 @@ import { EditorSelection, EditorState, type ChangeSpec } from '@codemirror/state
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import type { EditorOptions, KinkoHost, NoteEditor } from '../core/api.ts';
+import { secretCards } from './secret-cards.ts';
 import { el, forgetTyping, iconButton } from './types.ts';
 
 const highlight = HighlightStyle.define([
@@ -47,7 +48,7 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({ autocapitalize: 'sentences', autocorrect: 'on', spellcheck: 'true', 'aria-label': '本文' }),
         placeholder('ここに書く'),
-        options.markdown ? markdown() : [],
+        options.markdown ? [markdown(), secretCards(options.secretCard)] : [],
         keymap.of([
           { key: 'Mod-s', preventDefault: true, run: () => (options.onSave(), true) },
           { key: 'Mod-e', preventDefault: true, run: () => (options.onToggleMode(), true) },
@@ -154,6 +155,8 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
     view.focus();
   };
 
+  const slot = el('div', 'kinko-head-slot');
+  view.scrollDOM.prepend(slot);
   if (host.mobile) box.append(toolbar());
   parent.append(box);
 
@@ -194,6 +197,7 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
   }
 
   return {
+    slot,
     getText: () => view.state.doc.toString(),
     setText(text) {
       const { main } = view.state.selection;

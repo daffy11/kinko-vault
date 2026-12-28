@@ -7,6 +7,7 @@
 //    画面側は自前の編集欄（src/ui/own-editor.ts）に切り替える。
 import { Component, EditorSuggest, MarkdownPreviewRenderer, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo } from 'obsidian';
 import type { EditorOptions, MenuEntry, NoteEditor } from './core/api.ts';
+import { secretCards } from './ui/secret-cards.ts';
 import { forgetTyping } from './ui/types.ts';
 
 interface CmView {
@@ -39,6 +40,8 @@ interface EditMode extends Component {
   cm: CmView;
   editor: Editor;
   editorEl: HTMLElement;
+  /** 本文の入れ物。普段のノートでは、ここの先頭に題が入る */
+  sizerEl?: HTMLElement;
   editorSuggest: SuggestManager;
   clipboardManager: Record<string, unknown>;
   sourceMode: boolean;
@@ -242,6 +245,7 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
   return (parent, options) => {
     const box = parent.createDiv({ cls: 'kinko-obsidian-editor' });
     let quiet = false;
+    const cards = secretCards(options.secretCard);
 
     class KinkoEditMode extends Base {
       private plain(text: string): boolean {
@@ -250,6 +254,9 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       override set(text: string, clear: boolean): void {
         this.sourceMode = this.plain(text);
         super.set(text, clear);
+      }
+      override getDynamicExtensions(): unknown[] {
+        return [...super.getDynamicExtensions(), cards];
       }
       override toggleSource(): void {
         // 記号の表示をやめてよいのは、整えても外へ出ない本文の時だけ
@@ -319,6 +326,8 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       guardTyping(ed);
       ed.editorEl.toggleClass('is-readable-line-width', !!config('readableLineLength'));
       // 本体は、タブが切り替わると「いまの編集欄」を忘れる。書いている間は登録し直し、命令とホットキーを効かせ続ける
+      // 背面へ回る時に、項目名の並んだ候補を閉じる（iOS は、離れる時に画面の写しを撮る）
+      ed.registerDomEvent(document, 'visibilitychange', () => document.hidden && ed.editorSuggest.close());
       ed.registerEvent(
         workspace.on('active-leaf-change', () => {
           if (!ed.cm.hasFocus) return;
@@ -353,7 +362,11 @@ export function obsidianEditor(plainApp: App, menu: (ev: MouseEvent, entries: Me
       ed.focus();
     }
 
+    const slot = createDiv();
+    (ed.sizerEl ?? ed.cm.scrollDOM).prepend(slot);
+
     return {
+      slot,
       getText: () => ed.get(),
       setText(text) {
         quiet = true;

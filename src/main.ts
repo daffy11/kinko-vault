@@ -1,15 +1,24 @@
-import { FuzzySuggestModal, ItemView, Menu, Notice, Platform, Plugin, Scope, loadPdfJs, setIcon, type App, type FuzzyMatch, type WorkspaceLeaf } from 'obsidian';
+import { FuzzySuggestModal, Keymap, Menu, Modal, Notice, Platform, Plugin, loadPdfJs, setIcon, type App, type FuzzyMatch, type WorkspaceLeaf } from 'obsidian';
 import kdfSource from 'kinko:kdf-worker';
 import { SecretClipboard } from './clipboard.ts';
-import type { KinkoHost, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
+import type { Id, ItemInfo, KinkoHost, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
 import { browserKdf } from './core/kdf-browser.ts';
 import { createKinkoService, type KinkoCore } from './core/service.ts';
 import { obsidianEditor } from './obsidian-editor.ts';
+import { explorerTree, type Explorer } from './obsidian-explorer.ts';
+import { extendSearch, type GlobalSearch } from './obsidian-search.ts';
+import { guardSnapshots, type SnapshotGuard } from './obsidian-snapshots.ts';
 import { ObsidianLocalState, ObsidianStorage } from './obsidian-storage.ts';
+import { extendSwitcher, type Extension } from './obsidian-switcher.ts';
 import { DEFAULTS, KinkoSettingTab, readSettings, type KinkoSettings } from './settings.ts';
-import { mountKinko } from './ui/index.ts';
-
-const VIEW = 'kinko-vault';
+import { createActions, type Actions } from './ui/actions.ts';
+import { mountAuthView } from './ui/auth-view.ts';
+import { safeName } from './ui/files.ts';
+import { createModalController } from './ui/modal.ts';
+import { mountSearchSection } from './ui/search-section.ts';
+import { mountTree, type TreeState } from './ui/tree.ts';
+import { displayName, lockNote, wipeEl } from './ui/types.ts';
+import { ENTRY_EXT, ENTRY_VIEW, entryText, EntryView, ITEM_VIEW, KinkoItemView, KinkoView, VAULT_VIEW, type ItemPane } from './views.ts';
 
 export default class KinkoPlugin extends Plugin {
   override settings: KinkoSettings = { ...DEFAULTS };
@@ -18,34 +27,55 @@ export default class KinkoPlugin extends Plugin {
   private editor: ReturnType<typeof obsidianEditor> | null = null;
   /** 開いているメニューと選択の窓。ロックで閉じる */
   private readonly popups = new Set<() => void>();
+  /** 開いている画面の全部。タブが閉じられても、書きかけの保存が終わるまでは残る */
+  readonly screens = new Set<KinkoUi>();
   private lastActivity = Date.now();
   private hiddenAt: number | null = null;
   private refreshTimer: number | null = null;
   private pruneTimer: number | null = null;
   private stopListening: () => void = () => undefined;
+  /** 金庫のロックと解除のたびに増える。前の世代の非同期処理は、結果を捨てる */
+  private generation = 0;
+  private actions!: Actions;
+  private explorer: Explorer | null = null;
+  private search: GlobalSearch | null = null;
+  private switcher: Extension | null = null;
+  private snapshots: SnapshotGuard | null = null;
+  /** サイドバーの木の開き方。項目の番号だけで、名前は持たない */
+  private readonly treeState: TreeState = { open: true, expanded: new Set() };
+  private unlocking: Promise<boolean> | null = null;
 
   override async onload(): Promise<void> {
     this.settings = readSettings(await this.loadData());
     await this.openService();
-    this.registerView(VIEW, (leaf) => new KinkoView(leaf, this));
+    this.snapshots = guardSnapshots(this.app);
+    this.registerView(VAULT_VIEW, (leaf) => new KinkoView(leaf, this));
+    this.registerView(ITEM_VIEW, (leaf) => new KinkoItemView(leaf, this));
+    this.registerView(ENTRY_VIEW, (leaf) => new EntryView(leaf, this));
+    this.registerExtensions([ENTRY_EXT], ENTRY_VIEW);
     this.addSettingTab(new KinkoSettingTab(this.app, this));
     this.addRibbonIcon('vault', '金庫を開く', () => void this.activate());
     this.addCommand({ id: 'open', name: '金庫を開く', callback: () => void this.activate() });
     this.addCommand({ id: 'lock', name: '金庫をロックする', callback: () => void this.lock() });
-    const commands: [UiCommand, string, string][] = [
-      ['new-note', '新規ノート', 'file-plus'],
-      ['add-photo', '写真を追加', 'image-plus'],
-      ['search', '金庫の中を探す', 'search'],
+    this.addCommand({ id: 'browse', name: '金庫の一覧の画面を開く', callback: () => void this.openVault() });
+    // どこからでも使える。ロック中なら、先に解除の窓を出す
+    const anywhere: [UiCommand, string, string, () => void][] = [
+      ['new-note', '新規ノート', 'file-plus', () => void this.newNote(null)],
+      ['add-photo', '写真を追加', 'image-plus', () => void this.whenUnlocked(() => this.actions.chooseFiles(null, 'image/*'))],
+      ['search', '金庫の中を探す', 'search', () => void this.openVault('search')],
+    ];
+    for (const [id, name, icon, otherwise] of anywhere) this.addCommand({ id, name, icon, callback: () => (this.activeUi()?.commands()[id] ?? otherwise)() });
+    const here: [UiCommand, string, string][] = [
       ['toggle-mode', '編集と閲覧を切り替える', 'book-open'],
       ['insert-secret', '秘密の値の欄を入れる', 'key-round'],
     ];
-    for (const [id, name, icon] of commands)
+    for (const [id, name, icon] of here)
       this.addCommand({
         id,
         name,
         icon,
         checkCallback: (checking) => {
-          const run = this.app.workspace.getActiveViewOfType(KinkoView)?.ui?.commands()[id];
+          const run = this.activeUi()?.commands()[id];
           if (run && !checking) run();
           return !!run;
         },
@@ -72,6 +102,15 @@ export default class KinkoPlugin extends Plugin {
     };
     this.app.workspace.onLayoutReady(() => {
       this.refreshSoon();
+      this.attach();
+      // 前の版が残した写しを消す。本体が、保存してある写しを読み込み終わった後にも、もう一度消す
+      this.snapshots?.forget();
+      this.register(((t) => () => window.clearTimeout(t))(window.setTimeout(() => this.snapshots?.forget(), 5000)));
+      const { workspace } = this.app;
+      this.registerEvent(workspace.on('layout-change', () => (this.attach(), this.repaint())));
+      this.registerEvent(workspace.on('active-leaf-change', () => this.onLeafChange()));
+      // 暗号ファイルのフォルダーは、金庫を作った時や同期で、後から現れる
+      this.registerEvent(this.app.vault.on('create', (f) => f.path === this.settings.folder && window.setTimeout(() => this.explorer?.sync())));
       this.registerEvent(this.app.vault.on('create', (f) => touched(f.path)));
       this.registerEvent(this.app.vault.on('modify', (f) => touched(f.path)));
       this.registerEvent(this.app.vault.on('delete', (f) => touched(f.path)));
@@ -80,9 +119,12 @@ export default class KinkoPlugin extends Plugin {
   }
 
   override onunload(): void {
+    this.detachAll();
+    this.snapshots?.restore();
+    this.actions.picker.remove();
     for (const t of [this.refreshTimer, this.pruneTimer]) if (t !== null) window.clearTimeout(t);
     this.stopListening();
-    // 更新や無効化で書きかけを失わないよう、保存を始めてからロックする
+    // 更新や無効化で書きかけを失わないよう、保存を待ってからロックする。無効化では、本体が先にタブを閉じている
     const { service } = this;
     void this.saveAll(true)
       .catch(() => undefined)
@@ -98,14 +140,20 @@ export default class KinkoPlugin extends Plugin {
   private async openService(): Promise<void> {
     const { folder } = this.settings;
     this.stopListening();
+    this.detachAll();
     this.service = await createKinkoService({
       storage: new ObsidianStorage(this.app, folder),
       local: new ObsidianLocalState(this.app, folder),
       kdf: browserKdf(kdfSource),
     });
+    this.makeActions();
     this.stopListening = this.service.on((ev) => {
       if (ev.type === 'progress') this.lastActivity = Date.now(); // 長い処理の途中でロックしない
+      if (ev.type === 'drafts' && !this.views().length) this.tellDrafts(ev);
+      if (ev.type !== 'progress') this.explorer?.refresh();
       if (ev.type !== 'phase') return;
+      this.generation++;
+      if (ev.phase !== 'unlocked') this.closePopups();
       this.lastActivity = Date.now();
       if (this.pruneTimer !== null) window.clearTimeout(this.pruneTimer);
       this.pruneTimer = null;
@@ -122,25 +170,296 @@ export default class KinkoPlugin extends Plugin {
     await this.saveData(this.settings);
     await this.openService();
     for (const v of this.views()) v.mount();
+    for (const p of this.panes()) p.mount();
+    this.attach();
     return true;
   }
 
+  // ---- 画面をたどる ----
+
   private views(): KinkoView[] {
-    return this.app.workspace.getLeavesOfType(VIEW).flatMap((l) => (l.view instanceof KinkoView ? [l.view] : []));
+    return this.app.workspace.getLeavesOfType(VAULT_VIEW).flatMap((l) => (l.view instanceof KinkoView ? [l.view] : []));
+  }
+  private itemLeaves(): [WorkspaceLeaf, ItemPane][] {
+    const { workspace } = this.app;
+    return [...workspace.getLeavesOfType(ITEM_VIEW), ...workspace.getLeavesOfType(ENTRY_VIEW)].flatMap((l) => (l.view instanceof KinkoItemView || l.view instanceof EntryView ? [[l, l.view.pane]] : []));
+  }
+  private panes(): ItemPane[] {
+    return this.itemLeaves().map(([, p]) => p);
+  }
+  private activePane(): ItemPane | null {
+    const { workspace } = this.app;
+    return (workspace.getActiveViewOfType(KinkoItemView) ?? workspace.getActiveViewOfType(EntryView))?.pane ?? null;
+  }
+  private activeUi(): KinkoUi | null {
+    return this.app.workspace.getActiveViewOfType(KinkoView)?.ui ?? this.activePane()?.ui ?? null;
+  }
+  /** 本体は、配置が変わるたびにタブの題を書き直す。金庫の題を付け直す */
+  private repaint(): void {
+    for (const p of this.panes()) p.paint();
+  }
+  private onLeafChange(): void {
+    this.attach();
+    this.repaint();
+    const now = this.activeUi();
+    // 離れたタブの書きかけは、待たずに保存する。同じノートを別の所で開いても、古い内容から書き始めない
+    for (const ui of this.screens) if (ui !== now) void ui.flush().catch(() => undefined);
+    this.explorer?.select(this.activePane()?.itemId() ?? null);
   }
 
+  // ---- 開く ----
+
+  /** サイドバーの金庫を開く。差し込めない版では、一覧の画面を開く */
   async activate(): Promise<void> {
+    if (!this.settings.sidebar || !(await this.explorer?.reveal())) return this.openVault();
+    this.treeState.open = true;
+    this.explorer?.refresh();
+    await this.unlock();
+  }
+  /** 一覧の画面を開く。command は、開いた後に行う操作 */
+  async openVault(command?: UiCommand, tag?: string): Promise<void> {
     const { workspace } = this.app;
-    let leaf = workspace.getLeavesOfType(VIEW)[0];
+    let leaf = workspace.getLeavesOfType(VAULT_VIEW)[0];
     if (!leaf) {
       leaf = workspace.getLeaf(true);
-      await leaf.setViewState({ type: VIEW, active: true });
+      await leaf.setViewState({ type: VAULT_VIEW, active: true });
     }
     await workspace.revealLeaf(leaf);
+    if (!command || !(await this.unlock())) return;
+    const ui = leaf.view instanceof KinkoView ? leaf.view.ui : null;
+    if (tag) ui?.findTag?.(tag);
+    else ui?.commands()[command]?.();
+  }
+  /** 項目を、普段のノートと同じように開く。もう開いているタブがあれば、そこへ移る */
+  async openItem(id: Id, how: { newTab?: boolean; edit?: boolean; show?: 'merge' | 'history' } = {}): Promise<void> {
+    const { workspace } = this.app;
+    if (!(await this.unlock())) return;
+    const target = { id, ...(how.show && { show: how.show }) };
+    const open = this.itemLeaves().find(([, p]) => p.itemId() === id);
+    let leaf = open?.[0];
+    if (!leaf) {
+      leaf = workspace.getLeaf(how.newTab ? 'tab' : false);
+      await leaf.setViewState({ type: ITEM_VIEW, active: true, state: { id } });
+    }
+    await this.show(leaf, target, !!how.edit, !!open || !!how.edit || !!how.show);
+  }
+  async newNote(parentId: Id | null, name = ''): Promise<void> {
+    if (!(await this.unlock())) return;
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.setViewState({ type: ITEM_VIEW, active: true, state: {} });
+    await this.show(leaf, { parentId, name }, true, true);
+  }
+  private async show(leaf: WorkspaceLeaf, target: Parameters<ItemPane['show']>[0], edit: boolean, again: boolean): Promise<void> {
+    const { workspace } = this.app;
+    await workspace.revealLeaf(leaf);
+    workspace.setActiveLeaf(leaf, { focus: true });
+    if (Platform.isMobile) workspace.leftSplit.collapse();
+    const { view } = leaf;
+    if (again && (view instanceof KinkoItemView || view instanceof EntryView)) await view.pane.show(target, edit);
+    this.explorer?.select(view instanceof KinkoItemView || view instanceof EntryView ? view.pane.itemId() : null);
   }
 
+  // ---- 解除 ----
+
+  /** 解除されていなければ、小さな窓を出して待つ。解除できたら true。押した流れの中で呼ぶと、iPhone でもキーボードが出る */
+  unlock(): Promise<boolean> {
+    const phase = this.service.phase();
+    if (phase === 'unlocked') return Promise.resolve(true);
+    this.unlocking ??= new Promise<boolean>((done) => {
+      const modal = new Modal(this.app);
+      const { service } = this;
+      modal.modalEl.addClass('kinko-sheet', 'kinko-unlock');
+      modal.modalEl.toggleClass('mod-create', phase === 'absent');
+      modal.setTitle(phase === 'absent' ? '金庫を作る' : '金庫を開く');
+      const body = modal.contentEl.createDiv({ cls: 'kinko-root' });
+      body.toggleClass('kinko-is-mobile', Platform.isMobile);
+      const stop = service.on((ev) => ev.type === 'phase' && modal.close());
+      modal.onClose = () => {
+        stop();
+        auth?.destroy();
+        this.unlocking = null;
+        done(service.phase() === 'unlocked');
+      };
+      modal.open();
+      const auth = mountAuthView(body, phase, service, this.host(null), () => 0, true);
+      if (this.snapshots?.problem) body.createDiv({ cls: 'kinko-callout kinko-callout-warn', text: this.snapshots.problem });
+    });
+    return this.unlocking;
+  }
+  private async whenUnlocked(run: () => void): Promise<void> {
+    if (await this.unlock()) run();
+  }
+  private tellDrafts({ saved, left }: { saved: number; left: number }): void {
+    if (saved) this.notice(`前回保存できなかった書きかけを ${saved} 件、保存しました。`);
+    if (left) this.notice(`保存できていない書きかけが、この端末に ${left} 件残っています。次に開いた時に、もう一度試します。`);
+  }
+
+  // ---- 項目の操作 ----
+
+  private makeActions(): void {
+    this.actions?.picker.remove();
+    const host = this.host(null);
+    this.actions = createActions(
+      this.service,
+      host,
+      createModalController(host),
+      {
+        open: (id, edit) => void this.openItem(id, { edit: !!edit }),
+        newNote: (into) => void this.newNote(into),
+        openMerge: (id) => void this.openItem(id, { show: 'merge' }),
+        openHistory: (id) => void this.openItem(id, { show: 'history' }),
+        showing: (id) => this.activePane()?.itemId() === id,
+        save: () => this.saveAll(false),
+        removed: () => {
+          for (const [leaf, pane] of this.itemLeaves()) {
+            const id = pane.itemId();
+            if (id && !this.service.item(id)) void leaf.setViewState({ type: 'empty' });
+          }
+        },
+        extra: (item) =>
+          item.kind === 'folder'
+            ? []
+            : [
+                ...(Platform.isPhone ? [] : [{ title: '新しいタブで開く', icon: 'file-plus-2', run: () => void this.openItem(item.id, { newTab: true }) }]),
+                { title: 'ファイル一覧に入口を置く…', icon: 'door-open', run: () => void this.createEntry(item) },
+              ],
+      },
+      () => this.generation,
+    );
+    // 押した流れの中で開くには、画面のどこかに置いてある必要がある
+    document.body.append(this.actions.picker);
+  }
+  itemEntries(item: ItemInfo): MenuEntry[] {
+    return this.actions.itemEntries(item);
+  }
+  exportItem(id: Id): void {
+    const item = this.service.item(id);
+    if (item) void this.actions.exportItem(item);
+  }
+  /** 普段のフォルダーに、項目を開くだけの小さなファイルを置く。名前だけは、同期先でも見える */
+  private async createEntry(item: ItemInfo): Promise<void> {
+    const gen = this.generation;
+    const name = await createModalController(this.host(null)).prompt({
+      title: 'ファイル一覧に入口を置く',
+      label: '入口の名前',
+      initialValue: displayName(item),
+      note: 'この名前だけは暗号化されず、同期先でもロック中でも見えます。見られて困る時は、別の名前にしてください。中身は金庫の中に残ります。',
+      confirmLabel: '入口を置く',
+    });
+    const stem = safeName(name ?? '');
+    if (!stem || gen !== this.generation) return;
+    const { vault, fileManager } = this.app;
+    const at = fileManager.getNewFileParent('').path;
+    const path = (n: number): string => `${at === '/' ? '' : `${at}/`}${stem}${n > 1 ? ` ${n}` : ''}.${ENTRY_EXT}`;
+    let n = 1;
+    while (vault.getAbstractFileByPath(path(n))) n++;
+    try {
+      await vault.create(path(n), entryText(item.id));
+      this.notice(`「${at === '/' ? 'Vault の最上位' : at}」に入口を置きました。普段のファイルと同じように、移したり消したりできます。消しても、金庫の中のノートは残ります。`);
+    } catch {
+      this.notice('入口を置けませんでした。');
+    }
+  }
+
+  // ---- いつもの画面への差し込み ----
+
+  /** 差し込みを、いまの画面の並びに合わせる。何度呼んでもよい */
+  private attach(): void {
+    if (!this.app.workspace.layoutReady) return;
+    if (this.settings.sidebar) {
+      this.explorer ??= explorerTree(
+        this.app,
+        () => this.settings.folder,
+        (box, view) => {
+          this.dressBox(box);
+          return mountTree(box, this.service, this.host(null), this.treeState, {
+            open: (id, ev) => void this.openItem(id, { newTab: !!Keymap.isModEvent(ev) }),
+            itemMenu: (item, at) => this.menu(at, this.actions.itemEntries(item)),
+            rootMenu: (at) => this.menu(at, this.rootEntries()),
+            addMenu: (at) => this.menu(at, this.actions.addEntries(null)),
+            unlock: () => {
+              this.treeState.open = true;
+              void this.unlock();
+            },
+            lock: () => void this.lock(),
+            importFiles: (into, files) => void this.actions.takeFiles(into, files),
+            move: (id, to) => void this.actions.move(id, to),
+            ...view,
+          });
+        },
+      );
+      this.explorer.sync();
+    }
+    if (this.settings.search) {
+      this.search ??= extendSearch(
+        this.app,
+        () => this.service.phase() === 'unlocked',
+        (box) => {
+          this.dressBox(box);
+          return mountSearchSection(box, this.service, this.host(null), {
+            open: (id, ev) => void this.openItem(id, { newTab: !!Keymap.isModEvent(ev) }),
+            unlock: () => void this.unlock(),
+          });
+        },
+      );
+      this.search.sync();
+    }
+    if (this.settings.search)
+      this.switcher ??= extendSwitcher(this.app, {
+        service: () => this.service,
+        enabled: () => this.settings.search,
+        open: (id, newTab) => void this.openItem(id, { newTab }),
+        unlock: () => this.unlock(),
+        popup: (close) => {
+          this.popups.add(close);
+          return () => this.popups.delete(close);
+        },
+      });
+  }
+  private dressBox(box: HTMLElement): void {
+    box.toggleClass('kinko-is-mobile', Platform.isMobile);
+    // iPhone のサイドバーは別の画面にあり、そこでの操作は、本体の画面の見張りに届かない
+    for (const type of ['pointerdown', 'wheel', 'touchmove'] as const) box.addEventListener(type, () => (this.lastActivity = Date.now()), { passive: true });
+  }
+  private detachAll(): void {
+    this.explorer?.destroy();
+    this.search?.destroy();
+    this.switcher?.restore();
+    this.explorer = this.search = this.switcher = null;
+  }
+  /** 設定で、差し込みの有無を変えた時 */
+  reattach(): void {
+    this.detachAll();
+    this.attach();
+  }
+  /** いつもの画面に差し込めない理由。使えるなら null */
+  integrationProblem(part: 'sidebar' | 'search'): string | null {
+    return part === 'sidebar' ? (this.explorer?.problem() ?? null) : (this.search?.problem() ?? this.switcher?.problem ?? null);
+  }
+  snapshotProblem(): string | null {
+    return this.snapshots?.problem ?? null;
+  }
+  private rootEntries(): MenuEntry[] {
+    const phase = this.service.phase();
+    if (phase !== 'unlocked') return [{ title: phase === 'locked' ? '金庫のロックを解除' : '金庫を作る', icon: 'lock-open', run: () => void this.unlock() }];
+    const count = this.service.warnings().length;
+    return [
+      ...this.actions.addEntries(null),
+      'line',
+      { title: '一覧の画面で開く（絞り込み・タグ）', icon: 'list-filter', run: () => void this.openVault() },
+      { title: 'ごみ箱', icon: 'trash-2', run: () => void this.openVault('trash') },
+      { title: count ? `金庫の設定（警告 ${count} 件）` : '金庫の設定', icon: count ? 'alert-triangle' : 'settings', ...(count && { tone: 'warn' as const }), run: () => void this.openVault('settings') },
+      { title: '同期を読み直す', icon: 'refresh-cw', run: () => void this.actions.change(() => this.service.refresh(), '同期の最新の状態を読みました。', '読み直せませんでした。') },
+      'line',
+      { title: lockNote(this.host(null)), icon: 'timer', disabled: true },
+      { title: 'いますぐロック', icon: 'lock', run: () => void this.lock() },
+    ];
+  }
+
+  // ---- ロック ----
+
   private async saveAll(orStash: boolean): Promise<void> {
-    await Promise.all(this.views().map((v) => v.ui?.flush(orStash)));
+    await Promise.all([...this.screens].map((ui) => ui.flush(orStash)));
   }
   /**
    * 編集中の内容を保存してからロックする。ロックできなければ false。
@@ -169,10 +488,7 @@ export default class KinkoPlugin extends Plugin {
     return typeof this.editor === 'string' ? this.editor : null;
   }
 
-  private menu(at: MouseEvent | HTMLElement, entries: MenuEntry[]): void {
-    const menu = new Menu();
-    // 項目名を OS のメニューに渡さず、ロックした時にすぐ閉じられるようにする
-    menu.setUseNativeMenu(false);
+  fillMenu(menu: Menu, entries: MenuEntry[]): void {
     for (const e of entries) {
       if (e === 'line') menu.addSeparator();
       else
@@ -183,10 +499,18 @@ export default class KinkoPlugin extends Plugin {
           if (e.run) i.onClick(e.run);
         });
     }
+  }
+  private menu(at: MouseEvent | HTMLElement, entries: MenuEntry[]): void {
+    if (!entries.length) return;
+    const menu = new Menu();
+    // 項目名を OS のメニューに渡さず、ロックした時にすぐ閉じられるようにする
+    menu.setUseNativeMenu(false);
+    this.fillMenu(menu, entries);
     const close = (): void => void menu.hide();
     this.popups.add(close);
     menu.onHide(() => this.popups.delete(close));
-    if (at instanceof MouseEvent) menu.showAtMouseEvent(at);
+    // iPhone のサイドバーは別の画面にあるので、instanceof では見分けられない
+    if ('clientX' in at) menu.showAtMouseEvent(at);
     else {
       const r = at.getBoundingClientRect();
       menu.showAtPosition({ x: r.right, y: r.bottom, left: true, overlap: true }, at.ownerDocument);
@@ -194,14 +518,18 @@ export default class KinkoPlugin extends Plugin {
   }
 
   private cover(on: boolean): void {
-    for (const v of this.views()) v.ui?.cover(on);
+    // サイドバーの項目名と検索の結果も、同じ瞬間に隠す（iOS は、離れる時に画面の写しを撮る）
+    this.explorer?.cover(on);
+    this.search?.cover(on);
+    if (on) this.closePopups();
+    for (const ui of this.screens) ui.cover(on);
   }
   private onHide(): void {
     this.cover(true);
     this.hiddenAt = Date.now();
     if (this.service.phase() !== 'unlocked') return;
     if (this.settings.hideSeconds === 0) void this.lock(true);
-    else for (const v of this.views()) v.ui?.flush().catch(() => undefined);
+    else for (const ui of this.screens) ui.flush().catch(() => undefined);
   }
   private onShow(): void {
     // 背面では時計が止まることがあるので、戻った時に経過時間で決める
@@ -230,11 +558,12 @@ export default class KinkoPlugin extends Plugin {
     }, 1500);
   }
 
-  host(view: KinkoView): KinkoHost {
+  /** view は、ヘッダーにロックのボタンを出す画面。無ければ出さない */
+  host(view: KinkoView | null): KinkoHost {
     return {
       mobile: Platform.isMobile,
       notice: (m) => this.notice(m),
-      settings: () => this.settings,
+      settings: () => ({ ...this.settings, openIn: (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('defaultViewMode') === 'preview' ? 'read' : 'edit' }),
       copySecret: (text) => this.clipboard.copy(text, this.settings.clipboardSeconds),
       menu: (at, entries) => this.menu(at, entries),
       pick: (placeholder, options) =>
@@ -243,12 +572,29 @@ export default class KinkoPlugin extends Plugin {
             this.popups.delete(close);
             done(value);
           });
-          const close = (): void => modal.close();
+          // 閉じる時の動きの間も、名前を見せない
+          const close = (): void => (modal.containerEl.hide(), modal.close());
           this.popups.add(close);
           modal.open();
         }),
+      sheet: ({ title, onClose }) => {
+        const modal = new Modal(this.app);
+        modal.modalEl.addClass('kinko-sheet');
+        modal.setTitle(title);
+        const body = modal.contentEl.createDiv({ cls: 'kinko-root' });
+        body.toggleClass('kinko-is-mobile', Platform.isMobile);
+        const close = (): void => (modal.containerEl.hide(), wipeEl(body), modal.close());
+        modal.onClose = () => {
+          this.popups.delete(close);
+          onClose();
+        };
+        this.popups.add(close);
+        modal.open();
+        return { body, close: () => modal.close() };
+      },
       closePopups: () => this.closePopups(),
-      showLock: (onLock) => view.showLock(onLock),
+      saveAll: () => this.saveAll(false),
+      showLock: (onLock) => view?.showLock(onLock) ?? true,
       createEditor: (parent, options) => {
         if (!this.settings.nativeEditor || this.editorProblem() !== null || typeof this.editor !== 'function') return null;
         try {
@@ -323,57 +669,5 @@ class PickModal<T> extends FuzzySuggestModal<{ label: string; icon: string; valu
       if (!this.chosen) this.done(undefined);
       this.contentEl.empty();
     });
-  }
-}
-
-class KinkoView extends ItemView {
-  ui: KinkoUi | null = null;
-  private readonly plugin: KinkoPlugin;
-  private lockEl: HTMLElement | null = null;
-  constructor(leaf: WorkspaceLeaf, plugin: KinkoPlugin) {
-    super(leaf);
-    this.plugin = plugin;
-    this.navigation = true;
-    this.scope = new Scope(this.app.scope);
-    for (const [key, id] of [['e', 'toggle-mode'], ['s', 'save']] as [string, UiCommand][])
-      this.scope.register(['Mod'], key, () => {
-        const run = this.ui?.commands()[id];
-        run?.();
-        return run ? false : undefined;
-      });
-  }
-  override getViewType(): string {
-    return VIEW;
-  }
-  /** タブとヘッダーに出る名前。項目名は出さない */
-  override getDisplayText(): string {
-    return '金庫';
-  }
-  override getIcon(): string {
-    return 'vault';
-  }
-  /** 金庫を見ている時の「現在のファイル内を検索」は、金庫の検索欄へ移る */
-  showSearch(): void {
-    this.ui?.commands().search?.();
-  }
-  showLock(onLock: (() => void) | null): boolean {
-    this.lockEl?.remove();
-    this.lockEl = onLock && this.addAction('lock', '金庫をロック', onLock);
-    // ヘッダーを隠す設定の時は、画面側に出してもらう
-    return document.body.classList.contains('show-view-header') || Platform.isPhone;
-  }
-  mount(): void {
-    this.ui?.destroy();
-    this.contentEl.empty();
-    this.contentEl.addClass('kinko-host');
-    this.ui = mountKinko(this.contentEl, this.plugin.service, this.plugin.host(this));
-  }
-  override async onOpen(): Promise<void> {
-    this.mount();
-  }
-  override async onClose(): Promise<void> {
-    await this.ui?.flush(true).catch(() => this.plugin.notice('書きかけを保存できませんでした。'));
-    this.ui?.destroy();
-    this.ui = null;
   }
 }

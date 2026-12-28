@@ -1,13 +1,14 @@
 // ノートと文字ファイルの画面。前からあるノートは閲覧で、新しいノートは編集で開く。
 import type { EditorOptions, Id, ItemInfo, KinkoHost, KinkoService, NoteEditor, UiCommand } from '../core/api.ts';
 import { freeName, importFiles, safeName } from './files.ts';
-import { mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
+import { buildSecretCard, mountMarkdownPreview, renderEmbed, type PreviewHandle } from './markdown-preview.ts';
 import { createOwnEditor } from './own-editor.ts';
 import {
   clearEl,
   detailBar,
   displayName,
   el,
+  folderPath,
   getErrorCode,
   getErrorMessage,
   icon,
@@ -26,19 +27,27 @@ export interface NewNote {
   parentId: Id | null;
 }
 export interface NoteViewCallbacks {
-  back(): void;
+  /** 普通のタブで開いている時は無い。題は本文の上に置き、上の帯は出さない */
+  back: (() => void) | null;
   openItem(id: Id): void;
   openTag(tag: string): void;
   openMerge(id: Id): void;
   itemMenu(item: ItemInfo, at: HTMLElement): void;
   /** 新しいノートを、初めて保存した */
   created(id: Id): void;
+  /** 題か、閲覧・編集が変わった */
+  changed?(): void;
   /** ヘッダーにロックのボタンを出せない時だけ渡す */
   lock: (() => void) | null;
 }
 export interface NoteViewHandle {
   itemId(): Id | null;
+  /** いま見せている題。まだ付けていなければ空 */
+  title(): string;
+  mode(): 'read' | 'edit';
   edit(): void;
+  /** まだ保存していない題か本文があるか */
+  dirty(): boolean;
   flush(orStash?: boolean): Promise<void>;
   onItemsUpdated(): void;
   /** 画面が低くなった時に、書いている行を見える所へ送る */
@@ -81,7 +90,8 @@ export function mountNoteView(
   let saved = '';
   let text = '';
   let loaded = !item;
-  let mode: 'read' | 'edit' = item && md ? 'read' : 'edit';
+  const tab = !on.back;
+  let mode: 'read' | 'edit' = item && md && (!tab || host.settings().openIn === 'read') ? 'read' : 'edit';
   let editor: NoteEditor | null = null;
   let ownBar = false; // スマホで、自前の編集バーが出ている
   let preview: PreviewHandle | null = null;
@@ -96,42 +106,84 @@ export function mountNoteView(
   // ---- 画面 ----
 
   const root = el('div', 'kinko-detail');
-  const bar = detailBar(host, item ? displayName(item) : '', on.back);
-  let nameInput: HTMLInputElement | null = null;
-  if (fresh) {
-    nameInput = el('input', 'kinko-bar-title kinko-title-input');
-    nameInput.type = 'text';
-    nameInput.value = fresh.name;
-    nameInput.placeholder = '無題（ここで名前を付ける）';
-    nameInput.setAttribute('aria-label', 'ノートの名前');
-    nameInput.enterKeyHint = 'next';
-    bar.title.replaceWith(nameInput);
-    nameInput.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      editor?.focus();
-    });
-    nameInput.addEventListener('change', () => void named());
-  } else {
-    const parent = item?.parentId ? service.item(item.parentId) : null;
-    if (parent) bar.title.before(el('span', 'kinko-bar-crumb', `${parent.name} ›`));
-  }
   const status = el('button', 'kinko-save clickable-icon');
   status.type = 'button';
   const statusText = el('span');
   status.append(el('span', 'kinko-dot'), statusText);
   status.addEventListener('click', () => void save().catch(() => undefined));
-  bar.status.append(status);
 
+  /** 題の欄。タブでは本文の上、一覧の画面では上の帯 */
+  const name = fresh || tab ? titleField() : null;
+  /** タブの時の、本文の上に置く題と、その下の 1 行（場所と保存の状態）。閲覧と編集で同じ物を使い回す */
+  const head = el('div', 'kinko-note-head');
+  const where = el('span', 'kinko-note-where');
+  const bar = on.back ? detailBar(host, item ? displayName(item) : '', on.back) : null;
   const secretBtn = iconButton(host, 'key-round', '秘密の値の欄を入れる', () => editor?.insertSecret());
   const modeBtn = iconButton(host, 'pencil', '編集', () => setMode(mode === 'read' ? 'edit' : 'read'));
   const menuBtn = iconButton(host, 'more-horizontal', 'このノートの操作', () => item && on.itemMenu(item, menuBtn));
-  if (md) bar.right.append(secretBtn, modeBtn);
-  bar.right.append(menuBtn);
-  if (on.lock) {
-    const lock = iconButton(host, 'lock', 'ロック', on.lock);
-    lock.classList.add('kinko-only-narrow');
-    bar.right.append(lock);
+  if (bar) {
+    if (name) bar.title.replaceWith(name.el);
+    else {
+      const parent = item?.parentId ? service.item(item.parentId) : null;
+      if (parent) bar.title.before(el('span', 'kinko-bar-crumb', `${parent.name} ›`));
+    }
+    bar.status.append(status);
+    if (md) bar.right.append(secretBtn, modeBtn);
+    bar.right.append(menuBtn);
+    if (on.lock) {
+      const lock = iconButton(host, 'lock', 'ロック', on.lock);
+      lock.classList.add('kinko-only-narrow');
+      bar.right.append(lock);
+    }
+  } else {
+    const meta = el('div', 'kinko-note-meta');
+    meta.append(icon(host, 'lock'), where, status);
+    head.append(name!.el, meta);
+  }
+
+  interface TitleField {
+    el: HTMLElement;
+    get(): string;
+    set(text: string): void;
+    /** 利用者が書き換えたか。こちらで入れた文のままなら false */
+    typed(): boolean;
+    /** この文を、もう保存した物とみなす */
+    accept(text: string): void;
+  }
+  function titleField(): TitleField {
+    const start = item ? displayName(item) : fresh!.name;
+    let last = start;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (mode === 'edit') editor?.focus();
+      else (e.target as HTMLElement).blur();
+    };
+    if (!tab) {
+      const input = el('input', 'kinko-bar-title kinko-title-input');
+      input.type = 'text';
+      input.value = start;
+      input.placeholder = '無題（ここで名前を付ける）';
+      input.setAttribute('aria-label', 'ノートの名前');
+      input.enterKeyHint = 'next';
+      input.addEventListener('keydown', onKey);
+      input.addEventListener('change', () => void named());
+      return { el: input, get: () => input.value, set: (t) => void (input.value = last = t), typed: () => input.value !== last, accept: (t) => void (last = t) };
+    }
+    // 普段のノートの題と同じ見た目にするため、Obsidian のクラスを使う。長い題は折り返す
+    const box = el('div', 'inline-title kinko-title');
+    box.contentEditable = 'true';
+    box.spellcheck = false;
+    box.enterKeyHint = 'done';
+    box.dataset.placeholder = '無題';
+    box.textContent = start;
+    box.addEventListener('keydown', onKey);
+    box.addEventListener('paste', (e) => {
+      e.preventDefault();
+      document.execCommand('insertText', false, (e.clipboardData?.getData('text/plain') ?? '').replace(/\s+/g, ' '));
+    });
+    box.addEventListener('blur', () => void named());
+    return { el: box, get: () => box.textContent ?? '', set: (t) => void (box.textContent = last = t), typed: () => box.textContent !== last, accept: (t) => void (last = t) };
   }
 
   const conflict = el('div', 'kinko-notice kinko-notice-warn');
@@ -145,10 +197,13 @@ export function mountNoteView(
   conflict.hidden = remote.hidden = true;
 
   const readHost = el('div', 'kinko-read');
+  const readBody = el('div');
+  readHost.append(readBody);
   const editHost = el('div', 'kinko-edit');
   const message = el('div', 'kinko-empty');
   message.hidden = true;
-  root.append(bar.root, conflict, remote, readHost, editHost, message);
+  if (bar) root.append(bar.root);
+  root.append(conflict, remote, readHost, editHost, message);
   container.append(root);
 
   function setStatus(s: Status, detail = ''): void {
@@ -166,11 +221,16 @@ export function mountNoteView(
     setIconButton(host, modeBtn, reading ? 'pencil' : 'book-open', reading ? '編集' : '閲覧');
     menuBtn.hidden = !item;
     conflict.hidden = !item?.conflict;
-    if (item && !nameInput) bar.title.textContent = displayName(item);
+    if (item && bar && !name) bar.title.textContent = displayName(item);
+    if (item && tab && !titling() && !name!.typed()) retitle(displayName(item));
+    const folder = item ? folderPath(service, item) : (fresh!.parentId && service.item(fresh!.parentId)?.name) || '';
+    where.textContent = folder ? `金庫 › ${folder}` : '金庫';
+    on.changed?.();
   }
 
+  const titling = (): boolean => !!name && name.el === root.ownerDocument.activeElement;
   const current = (): string => (editor ? editor.getText() : text);
-  const changed = (): boolean => (item ? current() !== saved : !!current().trim() || !!nameInput?.value.trim());
+  const changed = (): boolean => (item ? current() !== saved : !!current().trim() || !!name?.get().trim());
 
   function setMode(next: 'read' | 'edit', focus = true): void {
     if (!loaded || (next === 'read' && !md)) return;
@@ -181,11 +241,13 @@ export function mountNoteView(
     paint();
     if (next === 'read') {
       editor?.rest();
-      preview ??= mountMarkdownPreview(readHost, service, host, { openItem: on.openItem, openTag: on.openTag, toggleTask }, getGeneration);
+      preview ??= mountMarkdownPreview(readBody, service, host, { openItem: on.openItem, openTag: on.openTag, toggleTask }, getGeneration);
       preview.update(current());
+      if (tab) readHost.prepend(head);
       if (changed()) void save().catch(() => undefined);
     } else {
       editor ??= buildEditor();
+      if (tab) editor.slot.append(head);
       if (focus) editor.focus();
     }
     // 読んでいた所の近くから続ける
@@ -201,6 +263,17 @@ export function mountNoteView(
     const options: EditorOptions = {
       text,
       markdown: md,
+      secretCard(raw, edit) {
+        const done: (() => void)[] = [];
+        const card = buildSecretCard(raw, host, done, isStale, edit);
+        return {
+          el: card,
+          destroy() {
+            for (const f of done) f();
+            clearEl(card);
+          },
+        };
+      },
       onChange() {
         if (isStale()) return;
         if (!changed()) {
@@ -267,7 +340,7 @@ export function mountNoteView(
     }, AUTOSAVE_MS);
   }
   const encode = (t: string): Uint8Array => new TextEncoder().encode(crlf ? t.replace(/\n/g, '\r\n') : t);
-  const freshName = (): string => freeName(service, fresh!.parentId, `${safeName(nameInput?.value ?? '') || '無題'}.md`);
+  const freshName = (): string => freeName(service, fresh!.parentId, `${safeName(name?.get() ?? '') || '無題'}.md`);
 
   /** 1 回だけ保存する。保存の間に書き足された分は、次の自動保存に任せる */
   async function save(): Promise<void> {
@@ -286,10 +359,12 @@ export function mountNoteView(
     try {
       if (item) base = await service.write(item.id, base, encode(now));
       else {
+        const used = name!.get();
         const id = await service.createFile(fresh!.parentId, freshName(), 'text/markdown', encode(now));
         if (isStale()) return;
         item = service.item(id)!;
         base = item.revId;
+        name!.accept(used);
         on.created(id);
       }
     } catch (e) {
@@ -313,16 +388,61 @@ export function mountNoteView(
   async function saveAll(): Promise<void> {
     while (!isStale() && loaded && (busy || changed())) await save();
   }
-  /** 新しいノートに名前を付けた。もう保存してあれば、名前を変える */
-  async function named(): Promise<void> {
-    const stem = safeName(nameInput!.value);
-    if (!item) return void save().catch(() => undefined);
-    const name = `${stem || '無題'}.md`;
-    if (item.name === name) return;
+  /** 題の欄の文を差し替える。同じなら触らず、カーソルの位置を保つ */
+  function retitle(text: string): void {
+    if (name!.get() === text && !name!.typed()) return;
+    name!.set(text);
+  }
+  let naming: Promise<void> | null = null;
+  /** 題の欄を離れた。まだ保存していないノートは保存し、もうある物は名前を変える */
+  function named(): Promise<void> {
+    return (naming ??= rename().finally(() => {
+      naming = null;
+      // 変えている間に、さらに書き換えて離れた分
+      if (!isStale() && item && name!.typed() && !titling()) void named();
+    }));
+  }
+  async function rename(): Promise<void> {
+    if (isStale()) return;
+    const typed = name!.get();
+    const stem = safeName(typed);
+    if (!item) return stem ? save().catch(() => undefined) : undefined;
+    const shown = displayName(item);
+    // 触れただけの時と、空にして離れた時は、いまの名前にする（名前に使えない字を含む物も、勝手に直さない）
+    if (!name!.typed() || !stem || stem === shown) return retitle(shown);
     try {
-      await service.rename(item.id, freeName(service, item.parentId, name));
+      const next = freeName(service, item.parentId, stem + item.name.slice(shown.length));
+      await service.rename(item.id, next);
+      if (isStale()) return;
+      item = service.item(item.id) ?? item;
+      if (name!.get() === typed) retitle(displayName({ kind: 'file', name: next }));
     } catch (e) {
-      if (!isStale()) host.notice(getErrorMessage(e, '名前を変えられませんでした。'));
+      if (isStale()) return;
+      name!.set(shown);
+      host.notice(getErrorMessage(e, '名前を変えられませんでした。'));
+    }
+  }
+  const unnamed = (): boolean => !!naming || (!!item && !!name?.typed());
+  /** 書きかけの題と本文を、全部保存する。題を打っている途中は、閉じる時だけ確定する */
+  async function settle(final: boolean): Promise<void> {
+    stopTimer();
+    if (naming) await naming;
+    if (!isStale() && item && name?.typed() && (final || !titling())) await named();
+    await saveAll();
+  }
+  let closing: Promise<void> | null = null;
+  /** 保存できなければ、書きかけを暗号化してこの端末に残す */
+  async function settleOrStash(): Promise<void> {
+    if (isStale() || (!unnamed() && (!loaded || (!busy && !changed())))) return;
+    let late: number | null = null;
+    try {
+      await Promise.race([settle(true), new Promise<never>((_, ng) => (late = window.setTimeout(() => ng(new Error('時間切れ')), LOCK_WAIT_MS)))]);
+    } catch {
+      if (isStale() || !loaded || !changed()) return;
+      await service.stash(item ? { id: item.id, baseRevId: base } : { name: freshName(), parentId: fresh!.parentId }, encode(current()));
+      host.notice('保存できなかったため、書きかけを暗号化して、この端末に残しました。次に開いた時に保存します。');
+    } finally {
+      if (late !== null) window.clearTimeout(late);
     }
   }
 
@@ -331,12 +451,19 @@ export function mountNoteView(
   async function load(rev?: Id): Promise<void> {
     if (!item) return;
     const seq = ++reloads;
+    const before = loaded ? current() : null;
     message.hidden = true;
     if (!loaded) setStatus('loading');
     try {
       const want = rev ?? service.item(item.id)?.revId ?? item.revId;
       const raw = await service.readText(item.id, want);
       if (isStale() || seq !== reloads) return;
+      // 読んでいる間に書き足された分を、消さない
+      if (before !== null && current() !== before) {
+        arrived = want;
+        remote.hidden = false;
+        return;
+      }
       crlf = raw.includes('\r\n');
       text = saved = raw.replace(/\r\n/g, '\n');
       base = want;
@@ -370,27 +497,18 @@ export function mountNoteView(
   if (item) void load();
   else {
     setStatus('new');
-    setMode('edit');
+    setMode('edit', !tab);
+    // 普段の新規ノートと同じく、先に題を打てるようにする
+    if (tab) name!.el.focus();
   }
 
   return {
     itemId: () => item?.id ?? null,
+    title: () => (item ? displayName(item) : (name?.get().trim() ?? '')),
+    mode: () => mode,
     edit: () => setMode('edit'),
-    async flush(orStash = false) {
-      stopTimer();
-      if (isStale() || !loaded || (!busy && !changed())) return;
-      if (!orStash) return saveAll();
-      let late: number | null = null;
-      try {
-        await Promise.race([saveAll(), new Promise<never>((_, ng) => (late = window.setTimeout(() => ng(new Error('時間切れ')), LOCK_WAIT_MS)))]);
-      } catch {
-        if (isStale()) return;
-        await service.stash(item ? { id: item.id, baseRevId: base } : { name: freshName(), parentId: fresh!.parentId }, encode(current()));
-        host.notice('保存できなかったため、書きかけを暗号化して、この端末に残しました。次に開いた時に保存します。');
-      } finally {
-        if (late !== null) window.clearTimeout(late);
-      }
-    },
+    dirty: () => unnamed() || (loaded && (!!busy || changed())),
+    flush: (orStash = false) => (orStash ? (closing ??= settleOrStash().finally(() => (closing = null))) : settle(false)),
     reveal: () => editor?.reveal(),
     onItemsUpdated() {
       if (isStale() || !item) return;
@@ -400,6 +518,8 @@ export function mountNoteView(
       paint();
       // 開いている版がまだ先端なら、代表が別の枝へ移っても（分岐）、自分の文を差し替えない
       if (!loaded || busy || latest.revId === base || service.revisions(item.id).some((r) => r.revId === base && r.head)) return;
+      // 名前や場所が変わっただけなら、本文はそのまま、続きを新しい版から書く
+      if (service.sameContent(item.id, base, latest.revId)) return void (base = latest.revId);
       if (changed()) {
         arrived = latest.revId;
         remote.hidden = false;
@@ -420,6 +540,8 @@ export function mountNoteView(
       text = saved = '';
       item = null;
       if (fresh) fresh.name = '';
+      name?.set('');
+      where.textContent = '';
       clearEl(container);
     },
   };

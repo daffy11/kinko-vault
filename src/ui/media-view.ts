@@ -18,7 +18,8 @@ import {
 } from './types.ts';
 
 export interface MediaViewCallbacks {
-  back(): void;
+  /** 普通のタブで開いている時は無い。操作のメニューも、Obsidian の「…」に任せる */
+  back: (() => void) | null;
   openMerge(id: Id): void;
   exportItem(item: ItemInfo): void;
   itemMenu(item: ItemInfo, at: HTMLElement): void;
@@ -76,7 +77,8 @@ export function mountMediaView(
   /** 拡大・縮小などの操作を置く所。種類ごとに入れ替える */
   const tools = el('div', 'kinko-tools');
   const menuBtn = iconButton(host, 'more-horizontal', 'このファイルの操作', () => on.itemMenu(currentItem, menuBtn));
-  bar.right.append(tools, menuBtn);
+  bar.right.append(tools);
+  if (on.back) bar.right.append(menuBtn);
   if (on.lock) {
     const lock = iconButton(host, 'lock', 'ロック', on.lock);
     lock.classList.add('kinko-only-narrow');
