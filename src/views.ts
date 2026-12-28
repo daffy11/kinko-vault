@@ -1,6 +1,6 @@
 // Obsidian のタブに出す画面。一覧（予備と管理）・1 つの項目・入口のファイル。
 import { FileView, ItemView, Platform, Scope, setIcon, setTooltip, type Menu, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
-import type { Id, KinkoUi, UiCommand } from './core/api.ts';
+import type { Id, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
 import type KinkoPlugin from './main.ts';
 import { mountKinko } from './ui/index.ts';
 import { createItemScreen, type ItemScreen, type Target } from './ui/item-view.ts';
@@ -48,6 +48,8 @@ export class KinkoView extends ItemView {
   ui: KinkoUi | null = null;
   private readonly plugin: KinkoPlugin;
   private lockEl: HTMLElement | null = null;
+  /** 開いている「…」を、いまの状態に合わせる */
+  private syncMenu: () => void = () => undefined;
   constructor(leaf: WorkspaceLeaf, plugin: KinkoPlugin) {
     super(leaf);
     this.plugin = plugin;
@@ -70,6 +72,7 @@ export class KinkoView extends ItemView {
     (run?.find ?? run?.search)?.();
   }
   showLock(onLock: (() => void) | null): boolean {
+    this.syncMenu();
     this.lockEl?.remove();
     // iPhone では、右上のボタンが本体の部品として画面の上に重なる。増やすと題を覆うので、「…」の中に入れる
     if (Platform.isPhone) return true;
@@ -79,7 +82,7 @@ export class KinkoView extends ItemView {
   }
   override onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
-    if (this.plugin.service.phase() === 'unlocked') this.plugin.fillMenu(menu, [{ title: '金庫をロック', icon: 'lock', run: () => void this.plugin.lock() }]);
+    this.syncMenu = this.plugin.liveMenu(menu, () => [this.plugin.lockEntry()]);
   }
   mount(): void {
     drop(this.plugin, this.ui);
@@ -106,7 +109,8 @@ export class ItemPane {
   private readonly titled: boolean;
   /** 閲覧と編集のボタン。1 度作った物を使い続け、絵だけを変える（作り直すと、ちらつく） */
   private modeEl: HTMLElement | null = null;
-  private modeShown: string | null = null;
+  private modeShown: string | null | undefined = undefined;
+  private syncMenu: () => void = () => undefined;
   private last: Target | null = null;
 
   constructor(view: ItemView, plugin: KinkoPlugin, titled: boolean) {
@@ -146,6 +150,7 @@ export class ItemPane {
    */
   paint(): void {
     if (!this.ui) return;
+    this.syncMenu();
     const id = this.ui.itemId();
     if (id && this.last && !('id' in this.last)) {
       this.last = { id };
@@ -157,33 +162,47 @@ export class ItemPane {
       const { tabHeaderInnerTitleEl: tabEl } = this.view.leaf as WorkspaceLeaf & { tabHeaderInnerTitleEl?: HTMLElement };
       for (const el of [titleEl, tabEl]) if (el && el.textContent !== name) el.setText(name);
     }
-    const mode = Platform.isPhone ? null : this.ui.mode();
+    let mode = Platform.isPhone ? null : this.ui.mode();
+    // ロック中は、画像かノートかを見分けない。直前にボタンが無かったなら、出さないままにする
+    if (this.modeShown === null && this.plugin.service.phase() === 'locked') mode = null;
     // 次の項目へ入れ替えている途中では、触らない
     if (mode === undefined || mode === this.modeShown) return;
     this.modeShown = mode;
-    if (mode) this.modeEl ??= this.view.addAction('pencil', '', () => this.ui?.commands()['toggle-mode']?.());
+    if (mode) this.modeEl ??= this.view.addAction('pencil', '', () => this.press('toggle-mode'));
     if (this.modeEl) this.modeEl.style.display = mode ? '' : 'none';
     if (!mode || !this.modeEl) return;
     setIcon(this.modeEl, mode === 'read' ? 'square-pen' : 'book-open');
     setTooltip(this.modeEl, mode === 'read' ? '編集に切り替える' : '閲覧に切り替える');
   }
-  menu(menu: Menu): void {
+  /** 「…」の中身。並びと数は、ロック中も、読み込みの途中も、画像でも同じ */
+  private entries(): MenuEntry[] {
     const { service } = this.plugin;
-    if (service.phase() !== 'unlocked') return this.plugin.fillMenu(menu, [{ title: '金庫のロックを解除', icon: 'lock-open', run: () => void this.plugin.unlock() }]);
-    const id = this.itemId();
-    const item = id ? service.item(id) : null;
-    const note = this.ui?.acts() ?? null;
-    this.plugin.fillMenu(menu, [
-      ...(item || note ? this.plugin.hereEntries(item, note) : []),
-      { heading: '金庫全体' },
-      { title: '金庫をロック', icon: 'lock', run: () => void this.plugin.lock() },
-    ]);
+    const phase = service.phase();
+    const id = phase === 'unlocked' ? this.itemId() : null;
+    const later = phase === 'locked' ? { mode: this.plugin.settingsOpenIn(), run: (key: string) => void this.after(key) } : undefined;
+    return [...this.plugin.hereEntries(id ? service.item(id) : null, this.ui?.acts() ?? null, later), { heading: '金庫全体' }, this.plugin.lockEntry()];
+  }
+  /** いまの状態で、その操作を行う。使えなければ false */
+  private press(key: string): boolean {
+    const entry = this.entries().find((e) => e !== 'line' && 'key' in e && e.key === key);
+    if (!entry || entry === 'line' || !('run' in entry) || !entry.run) return false;
+    entry.run();
+    return true;
+  }
+  /** ロック中に押した操作。解除できたら、そのまま続ける */
+  private async after(key: string): Promise<void> {
+    if ((await this.plugin.unlock()) && this.ui && !this.press(key)) this.plugin.notice('この項目では使えません。');
+  }
+  menu(menu: Menu): void {
+    this.syncMenu = this.plugin.liveMenu(menu, () => this.entries());
   }
   async close(): Promise<void> {
     await leave(this.plugin, this.ui);
     this.ui = null;
     this.modeEl?.remove();
-    this.modeEl = this.modeShown = null;
+    this.modeEl = null;
+    this.modeShown = undefined;
+    this.syncMenu = () => undefined;
   }
 }
 

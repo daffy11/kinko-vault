@@ -2,9 +2,9 @@
 //
 // 開くのは、鉛筆を押した時と、カーソルが欄の中にある時（書いている間）だけ。離れると、また伏せる。
 import { Prec, RangeSetBuilder, StateField, type EditorState, type Extension, type Text } from '@codemirror/state';
-import { Decoration, EditorView, keymap, WidgetType, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { EditorOptions } from '../core/api.ts';
-import { CONTAINER } from '../core/search.ts';
+import { CONTAINER, coverLine } from '../core/search.ts';
 
 interface Block {
   from: number;
@@ -71,7 +71,7 @@ export interface SecretCards {
   /** その位置が、伏せたカードに隠れているか */
   hidden(state: EditorState, at: number): boolean;
 }
-export function secretCards(render: EditorOptions['secretCard']): SecretCards {
+export function secretCards(render: EditorOptions['secretCard'], onTake: EditorOptions['onTakeSecret']): SecretCards {
   /** 欄の 1 行目の終わりへ、カーソルを入れる */
   function open(view: EditorView, box: HTMLElement): void {
     const from = view.posAtDOM(box);
@@ -104,9 +104,38 @@ export function secretCards(render: EditorOptions['secretCard']): SecretCards {
     view.dispatch({ selection: { anchor: Math.max(block.from + 1, Math.min(at, block.to - 1)) }, scrollIntoView: true });
     return true;
   };
+  /** いま写しているのが、コピーか、切り取りか、引っぱっての移動か */
+  let taking = '';
+  const note = (e: Event): void => void (taking = e.type);
+  /** 伏せて写した時の、元の文と時刻。続けて同じ所をコピーしたら、値も入れる */
+  let asked = { text: '', at: 0 };
+  /** 伏せた欄をまたいでコピーした時は、値を伏せて写す。切り取りと移動では、伏せると値が失われるので、そのまま渡す */
+  const take = (text: string, state: EditorState): string => {
+    const over = state.field(mine).blocks.filter((b) => !inside(state, b) && state.selection.ranges.some((r) => r.from <= b.from && r.to >= b.to));
+    if (!over.length || (taking !== 'copy' && taking !== 'cut')) return text;
+    const now = Date.now();
+    const again = text === asked.text && now - asked.at < 10_000;
+    asked = { text: '', at: 0 };
+    if (taking === 'cut' || again) {
+      onTake(taking === 'cut' ? 'cut' : 'all', text);
+      return text;
+    }
+    asked = { text, at: now };
+    onTake('covered', '');
+    return over.reduce((all, b) => {
+      const raw = state.sliceDoc(b.from, b.to);
+      return all.replaceAll(raw, () => raw.split(state.lineBreak).map(coverLine).join(state.lineBreak));
+    }, text);
+  };
+  const forget = ViewPlugin.define(() => ({ destroy: () => void (asked = { text: '', at: 0 }) }));
   return {
     extension: Prec.highest([
+      forget,
       mine,
+      EditorView.domEventObservers({ copy: note, cut: note, dragstart: note }),
+      EditorView.clipboardOutputFilter.of(take),
+      // 欄の中では、打った値をキーボードの学習と、つづりの検査に渡さない
+      EditorView.contentAttributes.of((view) => (view.state.field(mine, false)?.blocks.some((b) => inside(view.state, b)) ? { autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false' } : null)),
       keymap.of([
         { key: 'Backspace', run: (view) => enter(view, 'to') },
         { key: 'Delete', run: (view) => enter(view, 'from') },

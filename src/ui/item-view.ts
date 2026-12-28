@@ -27,7 +27,7 @@ export interface ItemScreen extends KinkoUi {
   itemId(): Id | null;
   /** いま見せている題。ロック中は空 */
   title(): string;
-  /** 閲覧と編集の、いまの形。切り替えられない物なら null、入れ替えている途中なら undefined */
+  /** 閲覧と編集の、いまの形。ロック中は、解除した時に開く形。切り替えられない物なら null、入れ替えている途中なら undefined */
   mode(): 'read' | 'edit' | null | undefined;
   /** 「…」に出す、ノートの操作。ノートでなければ null */
   acts(): NoteActs | null;
@@ -217,7 +217,10 @@ export function createItemScreen(container: HTMLElement, service: KinkoService, 
       const item = id ? service.item(id) : null;
       return item ? displayName(item) : '';
     },
-    mode: () => (detail.kind === 'none' ? undefined : detail.kind === 'note' && detail.view.markdown ? detail.view.mode() : null),
+    mode() {
+      if (phase !== 'unlocked') return phase === 'locked' ? host.settings().openIn : null;
+      return detail.kind === 'none' ? undefined : detail.kind === 'note' && detail.view.markdown ? detail.view.mode() : null;
+    },
     acts() {
       if (phase !== 'unlocked') return null;
       if (detail.kind === 'note') return { mode: detail.view.markdown ? detail.view.mode() : null, run: detail.view.commands() };

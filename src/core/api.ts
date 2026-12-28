@@ -191,7 +191,7 @@ export interface KinkoService {
 export type MenuEntry =
   | 'line'
   | { heading: string }
-  | { title: string; icon: string; tone?: 'warn' | 'danger'; checked?: boolean; disabled?: boolean; run?(): void };
+  | { title: string; icon: string; tone?: 'warn' | 'danger'; checked?: boolean; disabled?: boolean; /** 開いている画面の「…」で、同じ操作を見分ける名前 */ key?: string; run?(): void };
 
 /** コピーした値のゆくえ。cleared: 消した / changed: 別の物がコピーされたので触れていない / failed: 消せなかった */
 export type CopyEnd = 'cleared' | 'changed' | 'failed';
@@ -219,6 +219,8 @@ export interface EditorOptions {
   markdown: boolean;
   /** ```secret の中身を伏せたカード。edit は、その欄を書き換えられる形に開く */
   secretCard(raw: string, edit: () => void): { el: HTMLElement; destroy(): void };
+  /** 伏せた欄をまたいで写した。covered: 値は伏せて写した / all: 続けてもう一度コピーしたので、値も入っている / cut: 切り取ったので、値も入っている */
+  onTakeSecret(how: 'covered' | 'all' | 'cut', text: string): void;
   onChange(): void;
   onSave(): void;
   onToggleMode(): void;

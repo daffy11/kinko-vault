@@ -358,7 +358,7 @@ export function obsidianEditor(plugin: Plugin, menu: (ev: MouseEvent, entries: M
   return (parent, options) => {
     const box = parent.createDiv({ cls: 'kinko-obsidian-editor' });
     let quiet = false;
-    const cards = secretCards(options.secretCard);
+    const cards = secretCards(options.secretCard, options.onTakeSecret);
 
     class KinkoEditMode extends Base {
       private plain(text: string): boolean {

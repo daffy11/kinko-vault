@@ -565,6 +565,9 @@ function excerpt(doc: Doc, at: number): string {
 /** 引用と箇条書きの記号。この中にも囲みを書ける */
 export const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
 
+/** ```secret の中の 1 行の、値だけを伏せる。囲みの印と空の行は、そのまま */
+export const coverLine = (line: string): string =>
+  !line.trim() || /^[\s>]*(?:`{3,}|~{3,})/.test(line) ? line : `${/^[^:：]*[:：]\s*/.exec(line)?.[0] ?? CONTAINER.exec(line)?.[0] ?? ''}••••••`;
 /** それぞれの行が、```secret の中かどうか */
 export function secretLines(lines: string[]): boolean[] {
   let fence: string | null = null;

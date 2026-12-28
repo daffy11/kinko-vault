@@ -2034,6 +2034,11 @@ div.kinko-root :is(button, input, textarea):focus-visible {
   margin: 0 -4px -4px;
   padding: 0 4px 4px;
 }
+/* 解除できた後の、閉じる動きの間。下の画面を、待たずに押せるようにする */
+.modal-container.kinko-is-leaving,
+.modal-container.kinko-is-leaving * {
+  pointer-events: none;
+}
 .kinko-unlock.modal {
   width: min(356px, calc(100% - 24px));
 }

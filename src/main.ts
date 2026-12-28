@@ -1,4 +1,4 @@
-import { FuzzySuggestModal, Keymap, Menu, Modal, Notice, Platform, Plugin, loadPdfJs, setIcon, type App, type FuzzyMatch, type WorkspaceLeaf } from 'obsidian';
+import { FuzzySuggestModal, Keymap, Menu, Modal, Notice, Platform, Plugin, loadPdfJs, setIcon, type App, type FuzzyMatch, type MenuItem, type WorkspaceLeaf } from 'obsidian';
 import kdfSource from 'kinko:kdf-worker';
 import { SecretClipboard } from './clipboard.ts';
 import type { Id, ItemInfo, KinkoHost, KinkoUi, MenuEntry, UiCommand } from './core/api.ts';
@@ -11,7 +11,7 @@ import { guardSnapshots, type SnapshotGuard } from './obsidian-snapshots.ts';
 import { ObsidianLocalState, ObsidianStorage } from './obsidian-storage.ts';
 import { extendSwitcher, type Extension } from './obsidian-switcher.ts';
 import { DEFAULTS, KinkoSettingTab, readSettings, type KinkoSettings } from './settings.ts';
-import { createActions, type Actions, type NoteActs } from './ui/actions.ts';
+import { createActions, type Actions, type Later, type NoteActs } from './ui/actions.ts';
 import { mountAuthView } from './ui/auth-view.ts';
 import { safeName } from './ui/files.ts';
 import { createModalController } from './ui/modal.ts';
@@ -312,13 +312,23 @@ export default class KinkoPlugin extends Plugin {
       const { service } = this;
       modal.modalEl.addClass('kinko-unlock');
       modal.modalEl.toggleClass('mod-create', phase === 'absent');
-      const stop = service.on((ev) => ev.type === 'phase' && modal.close());
-      modal.onClose = () => {
+      // iPhone は、閉じる動きが終わるまで onClose を呼ばない。解除した時は、動きを待たずに続ける
+      let over = false;
+      const finish = (): void => {
+        if (over) return;
+        over = true;
         stop();
         auth?.destroy();
         this.unlocking = null;
         done(service.phase() === 'unlocked');
       };
+      const stop = service.on((ev) => {
+        if (ev.type !== 'phase') return;
+        modal.containerEl.addClass('kinko-is-leaving');
+        modal.close();
+        finish();
+      });
+      modal.onClose = finish;
       modal.open();
       const auth = mountAuthView(body, phase, service, this.host(null), () => 0, true);
       if (this.snapshots?.problem) body.createDiv({ cls: 'kinko-callout kinko-callout-warn', text: this.snapshots.problem });
@@ -362,8 +372,18 @@ export default class KinkoPlugin extends Plugin {
     // 押した流れの中で開くには、画面のどこかに置いてある必要がある
     document.body.append(this.actions.picker);
   }
-  hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[] {
-    return this.actions.hereEntries(item, note);
+  hereEntries(item: ItemInfo | null, note: NoteActs | null, later?: Later): MenuEntry[] {
+    return this.actions.hereEntries(item, note, later);
+  }
+  /** 「…」の最後の 1 行。ロック中は、同じ場所が解除になる */
+  lockEntry(): MenuEntry {
+    const phase = this.service.phase();
+    if (phase === 'unlocked') return { title: '金庫をロック', icon: 'lock', run: () => void this.lock() };
+    return { title: phase === 'locked' ? '金庫のロックを解除' : '金庫を作る', icon: 'lock-open', run: () => void this.unlock() };
+  }
+  /** 項目を開いた時の形。普段のノートの設定に合わせる */
+  settingsOpenIn(): 'read' | 'edit' {
+    return (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('defaultViewMode') === 'preview' ? 'read' : 'edit';
   }
   exportItem(id: Id): void {
     const item = this.service.item(id);
@@ -523,12 +543,42 @@ export default class KinkoPlugin extends Plugin {
     return typeof this.editor === 'string' ? this.editor : null;
   }
 
-  fillMenu(menu: Menu, entries: MenuEntry[]): void {
+  /**
+   * 開いている間も、いまの状態に合わせて書き換わるメニュー。戻り値を呼ぶと合わせる。
+   * entries は、いつ呼んでも同じ並びと数を返す。押した時は、その時の状態で行う。
+   */
+  liveMenu(menu: Menu, entries: () => MenuEntry[]): () => void {
+    const rows: (MenuItem | null)[] = [];
+    this.fillMenu(menu, entries(), (n, item) => {
+      rows[n] = item;
+      item.onClick(() => {
+        const now = entries()[n];
+        if (now && now !== 'line' && 'run' in now) now.run?.();
+      });
+    });
+    const text = (e: MenuEntry): string => (e === 'line' ? e : 'heading' in e ? e.heading : [e.title, e.icon, !!e.disabled].join('|'));
+    let shown = entries().map(text);
+    return () => {
+      const now = entries();
+      for (const [n, e] of now.entries()) {
+        const row = rows[n];
+        if (!row || e === 'line' || text(e) === shown[n]) continue;
+        if ('heading' in e) row.setTitle(e.heading);
+        else row.setTitle(e.title).setIcon(e.icon).setDisabled(!!e.disabled);
+      }
+      shown = now.map(text);
+    };
+  }
+  /** made は、作った行を受け取る（区切り線は除く） */
+  fillMenu(menu: Menu, entries: MenuEntry[], made?: (n: number, item: MenuItem) => void): void {
     for (const [n, e] of entries.entries()) {
       if (e === 'line') menu.addSeparator();
       else if ('heading' in e) {
         if (n) menu.addSeparator();
-        menu.addItem((i) => i.setTitle(e.heading).setIsLabel(true));
+        menu.addItem((i) => {
+          i.setTitle(e.heading).setIsLabel(true);
+          made?.(n, i);
+        });
       }
       else
         menu.addItem((i) => {
@@ -536,6 +586,7 @@ export default class KinkoPlugin extends Plugin {
           if (e.checked !== undefined) i.setChecked(e.checked);
           if (e.tone === 'danger') i.setWarning(true);
           if (e.run) i.onClick(e.run);
+          made?.(n, i);
         });
     }
   }
@@ -603,7 +654,7 @@ export default class KinkoPlugin extends Plugin {
       mobile: Platform.isMobile,
       notice: (m) => this.notice(m),
       active: () => (this.lastActivity = Date.now()),
-      settings: () => ({ ...this.settings, openIn: (this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('defaultViewMode') === 'preview' ? 'read' : 'edit' }),
+      settings: () => ({ ...this.settings, openIn: this.settingsOpenIn() }),
       copySecret: (text) => this.clipboard.copy(text, this.settings.clipboardSeconds),
       menu: (at, entries) => this.menu(at, entries),
       pick: (placeholder, options) =>

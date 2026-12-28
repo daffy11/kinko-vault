@@ -361,6 +361,18 @@ export function mountNoteView(
           },
         };
       },
+      onTakeSecret(how, text) {
+        if (how === 'covered') return host.notice('秘密の値は、伏せたままコピーしました。値も要る時は、続けてもう一度コピーしてください。');
+        if (how === 'cut') return host.notice('伏せてある秘密の値も切り取りました。クリップボードに残ります。');
+        // 値が入った物は、欄の「コピー」と同じく、時間が過ぎたら消す。いまのコピーが済んでから入れ直す
+        window.setTimeout(() => {
+          const said = '秘密の値も入れてコピーしました。';
+          host.copySecret(text).then(
+            ({ seconds }) => host.notice(said + (seconds ? `${seconds} 秒後に消します。` : '自動では消えません。')),
+            () => host.notice(said + '自動では消えません。'),
+          );
+        });
+      },
       onChange() {
         if (isStale()) return;
         if (!changed()) {

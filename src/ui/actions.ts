@@ -22,14 +22,22 @@ export interface NoteActs {
   mode: 'read' | 'edit' | null;
   run: Partial<Record<UiCommand, () => void>>;
 }
+/** ロック中の「…」。mode は、解除した時に開く形 */
+export interface Later {
+  mode: 'read' | 'edit';
+  run(key: string): void;
+}
 export interface Actions {
   /** 取り込みのファイル選び。画面のどこかに置いておく。押した流れの中で開かないと、iPhone では開かない */
   picker: HTMLInputElement;
   addEntries(into: Id | null): MenuEntry[];
   /** 一覧の項目の、長押し（右クリック） */
   itemEntries(item: ItemInfo): MenuEntry[];
-  /** 開いている画面の「…」。item は、まだ保存していないノートでは null、note は、ノート以外では null */
-  hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[];
+  /**
+   * 開いている画面の「…」。並びと数は、いつ・何を開いていても同じ。item は、まだ保存していないノートでは null、note は、ノート以外では null。
+   * later はロック中に渡す。どの操作も押せる形で並べ、押した操作の名前を渡す
+   */
+  hereEntries(item: ItemInfo | null, note: NoteActs | null, later?: Later): MenuEntry[];
   /** 金庫を変える操作を行い、失敗だけを知らせる */
   change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean>;
   chooseFiles(parentId: Id | null, accept?: string): void;
@@ -176,28 +184,30 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
     { title: '新規フォルダー', icon: 'folder-plus', run: () => void createFolder(into) },
   ];
   // 項目の並びと数は、いつ開いても変えない。いま使えない物は薄くし、わけを見出しに書く
-  type Act = [title: string, icon: string, run: ((item: ItemInfo) => void) | undefined];
-  const act = (item: ItemInfo | null, [title, icon, run]: Act): MenuEntry => (item && run ? { title, icon, run: () => run(item) } : { title, icon, disabled: true });
-  function common(item: ItemInfo | null, file: boolean): MenuEntry[] {
-    const all = (acts: (Act | false | undefined)[]): MenuEntry[] => acts.flatMap((a) => (a ? [act(item, a)] : []));
+  type Act = [key: string, title: string, icon: string, run: (item: ItemInfo) => void];
+  const act = (key: string, title: string, icon: string, run: (() => void) | null | undefined): MenuEntry => (run ? { key, title, icon, run } : { key, title, icon, disabled: true });
+  /** why は、使えない時に見出しへ添えるわけ */
+  function common(item: ItemInfo | null, file: boolean, why = '', later?: Later): MenuEntry[] {
+    const one = ([key, title, icon, run]: Act): MenuEntry => act(key, title, icon, later ? () => later.run(key) : item && (() => run(item)));
+    const all = (acts: (Act | false | undefined)[]): MenuEntry[] => acts.flatMap((a) => (a ? [one(a)] : []));
     return [
-      { heading: item ? '整理' : '整理（保存後に使えます）' },
+      { heading: `整理${why}` },
       ...all([
-        ['名前を変更', 'pencil', (i) => void rename(i)],
-        ['フォルダーへ移動…', 'folder-input', (i) => void chooseFolder(i)],
-        file && nav.putEntry && ['ファイル一覧に入口を置く…', 'door-open', nav.putEntry],
+        ['rename', '名前を変更', 'pencil', (i) => void rename(i)],
+        ['move', 'フォルダーへ移動…', 'folder-input', (i) => void chooseFolder(i)],
+        file && nav.putEntry && ['entry', 'ファイル一覧に入口を置く…', 'door-open', nav.putEntry],
       ]),
       ...(file
         ? [
-            { heading: item ? '履歴と書き出し' : '履歴と書き出し（保存後）' },
+            { heading: `履歴と書き出し${why}` },
             ...all([
-              ['以前の版を見る・戻す', 'history', (i) => nav.openHistory(i.id)],
-              ['暗号化を外して書き出す…', 'share', (i) => void exportItem(i)],
+              ['history', '以前の版を見る・戻す', 'history', (i) => nav.openHistory(i.id)],
+              ['export', '暗号化を外して書き出す…', 'share', (i) => void exportItem(i)],
             ]),
           ]
         : []),
       'line',
-      { title: 'ごみ箱へ移動', icon: 'trash-2', tone: 'danger', ...(item ? { run: () => void remove(item) } : { disabled: true }) },
+      { ...(one(['remove', 'ごみ箱へ移動', 'trash-2', (i) => void remove(i)]) as Extract<MenuEntry, { title: string }>), tone: 'danger' },
     ];
   }
   function itemEntries(item: ItemInfo): MenuEntry[] {
@@ -214,23 +224,17 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
       ...common(now, true),
     ];
   }
-  function hereEntries(item: ItemInfo | null, note: NoteActs | null): MenuEntry[] {
-    const now = item && service.item(item.id);
-    const does = (command: UiCommand, title: string, icon: string): MenuEntry => {
-      const run = note?.run[command];
-      return run ? { title, icon, run } : { title, icon, disabled: true };
-    };
+  function hereEntries(item: ItemInfo | null, note: NoteActs | null, later?: Later): MenuEntry[] {
+    const now = later ? null : item && service.item(item.id);
+    const does = (command: UiCommand, title: string, icon: string): MenuEntry => act(command, title, icon, later ? () => later.run(command) : note?.run[command]);
+    const why = later ? '（解除してから行います）' : !note ? (now ? '（ノートで使えます）' : '') : note.run.find ? '' : '（読み込めると使えます）';
     // 分かれた版の統合は、画面の上の帯にある
     return [
-      ...(note
-        ? [
-            { heading: note.run.find ? '見る・書く' : '見る・書く（読み込めると使えます）' },
-            ...(note.mode ? [note.mode === 'read' ? does('toggle-mode', '編集に切り替える', 'square-pen') : does('toggle-mode', '閲覧に切り替える', 'book-open')] : []),
-            does('find', 'ページ内を検索', 'text-search'),
-            ...(note.mode ? [does('insert-secret', '秘密の値の欄を入れる', 'key-round')] : []),
-          ]
-        : []),
-      ...common(now, true),
+      { heading: `見る・書く${why}` },
+      (later ?? note)?.mode === 'edit' ? does('toggle-mode', '閲覧に切り替える', 'book-open') : does('toggle-mode', '編集に切り替える', 'square-pen'),
+      does('find', 'ページ内を検索', 'text-search'),
+      does('insert-secret', '秘密の値の欄を入れる', 'key-round'),
+      ...common(now, true, !later && !now && note ? '（保存後に使えます）' : '', later),
     ];
   }
 

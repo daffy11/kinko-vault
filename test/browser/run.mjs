@@ -696,6 +696,108 @@ async function run(name) {
     assert.deepEqual({ ...got, rows: 0 }, { rows: 0, whileLoading: true, quick: true, last: [true, true], saved: '書き足し 本文0 [[n1]]', back: [got.back[0], false], shown: true, hidden: true, added: ['edit', 2], vault: true, lock: '錠の前 本文4 [[n1]]' });
     assert.match(got.back[0], /甲/); assert.match(got.back[0], /乙/);
   });
+  await step('右上は、ロック中も画像でも同じ並びで、解除した瞬間に変わり、ロック中に押した操作は解除の後に続く', async () => {
+    const got = await page.evaluate(async () => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      const s = plugin.service, pw = 'correct horse battery staple';
+      await s.create(pw);
+      const enc = (t) => new TextEncoder().encode(t);
+      const id = await s.createFile(null, 'a.md', null, enc('本文A'));
+      const img = await s.createFile(null, 'b.png', 'image/png', enc('x'));
+      const txt = await s.createFile(null, 'c.csv', 'text/csv', enc('x,y'));
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await wait(20); if (!f()) throw new Error('待っても変わらない: ' + f); };
+      const open = () => { const menu = new Menu(); app.active.view.onPaneMenu(menu, 'more-options'); return menu; };
+      // 並びは、見出しのわけ書きと、閲覧と編集の向き、錠の向きを除いて比べる
+      const shape = (m) => m.items.map((i) => i.title.replace(/（[^）]*）$/, '').replace(/^(編集|閲覧)に切り替える/, '切り替え').replace(/^金庫(をロック|のロックを解除)$/, '錠')).join();
+      const full = (m) => m.items.map((i) => i.title + (i.disabled ? '×' : '')).join();
+      const pencil = () => { const b = [...document.querySelectorAll('.view-action')].filter((e) => /切り替える/.test(e.getAttribute('aria-label') ?? '') && e.style.display !== 'none'); return b.length === 1 ? b[0] : null; };
+      const type = async () => { const i = document.querySelector('.kinko-unlock input'); i.value = pw; i.dispatchEvent(new Event('input', { bubbles: true })); i.closest('form').requestSubmit(); await until(() => s.phase() === 'unlocked'); };
+      const out = { shapes: [] }; const see = () => out.shapes.push(shape(open()));
+      await plugin.openItem(img); await wait(60); see();
+      await plugin.openItem(txt); await wait(60); see();
+      await plugin.openItem(id); await until(() => app.active.view.contentEl.textContent.includes('本文A')); see();
+
+      // 開いたままのメニューが、ロックと解除に、その場で付いてくる
+      const live = open();
+      const before = full(live);
+      s.lock(); out.locked = [full(live) !== before, full(live) === full(open()), live.items.some((i) => i.title === '金庫のロックを解除'), live.items.some((i) => i.disabled)]; see();
+      out.pencilLocked = !!pencil();
+      const again = open(); await s.unlock(pw); out.back = full(again) === before;
+      await until(() => app.active.view.contentEl.textContent.includes('本文A'));
+
+      // 解除の窓の動きが終わるのを待たずに、続ける
+      const { close, open: show } = Modal.prototype;
+      let last; Modal.prototype.open = function () { last = this; show.call(this); };
+      Modal.prototype.close = function () { setTimeout(() => close.call(this), 600); };
+      s.lock(); open().pick('ページ内を検索'); await type(); await wait(150);
+      out.find = !!document.querySelector('.kinko-find')?.checkVisibility();
+      await wait(700);
+      s.lock(); const mode = app.active.view.pane.ui.mode(); pencil().click(); await type(); await wait(150);
+      out.toggled = app.active.view.pane.ui.mode() !== mode;
+      await wait(700); Modal.prototype.close = close;
+      out.windows = document.querySelectorAll('.kinko-unlock').length;
+
+      // やめた時は、何もしない。使えない操作は、わけを知らせる
+      s.lock(); open().pick('名前を変更'); await wait(30); last.close(); await wait(30); await s.unlock(pw); await wait(60);
+      out.cancelled = [...document.querySelectorAll('.modal-title')].map((e) => e.textContent);
+      await s.remove(id); await wait(60); see();
+      s.lock(); open().pick('ページ内を検索'); await type(); await wait(60);
+      out.notice = notices.at(-1);
+      Modal.prototype.open = show;
+      await plugin.lock(); plugin.onunload();
+      return out;
+    });
+    assert.equal(new Set(got.shapes).size, 1, '並びが変わる ' + JSON.stringify(got.shapes));
+    assert.deepEqual({ ...got, shapes: 0 }, { shapes: 0, locked: [true, true, true, false], pencilLocked: true, back: true, find: true, toggled: true, windows: 0, cancelled: [], notice: 'この項目では使えません。' });
+  });
+  await step('秘密の値: まとめてコピーしても値が混ざらず、切り取りでは失わず、欄の中では自動修正に渡さない', async () => {
+    const body = '前\n\n```secret\nID: PLAIN1\n\nPLAIN2\n```\n\n> ```secret\n> 鍵: PLAIN3\n> ```\n\n後';
+    await page.evaluate(async (body) => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      globalThis.app = new FakeApp();
+      globalThis.plugin = new KinkoPlugin(app);
+      await plugin.onload();
+      await plugin.service.create('correct horse battery staple');
+      await plugin.openItem(await plugin.service.createFile(null, 'a.md', null, new TextEncoder().encode(body)));
+      globalThis.taken = [];
+      for (const t of ['copy', 'cut']) document.addEventListener(t, (e) => taken.push(e.clipboardData.getData('text/plain')));
+    }, body);
+    await page.waitForFunction(() => document.querySelectorAll('.kinko-tab .kinko-secret-slot').length === 2);
+    const attrs = () => page.evaluate(() => ['autocorrect', 'autocapitalize', 'spellcheck'].map((a) => document.querySelector('.kinko-tab .cm-content').getAttribute(a)).join());
+    const last = () => page.evaluate(() => [taken.at(-1), notices.at(-1)]);
+    await page.click('.kinko-tab .cm-line >> nth=0');
+    const usual = await attrs();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+c');
+    let [text, told] = await last();
+    assert.equal(text, body.replace('PLAIN1', '••••••').replace('PLAIN2', '••••••').replace('PLAIN3', '••••••'));
+    assert.match(told, /伏せたまま/);
+    // 続けてもう一度コピーすると、値も入る。その次は、また伏せる
+    await page.keyboard.press('ControlOrMeta+c');
+    await page.waitForFunction(() => /入れてコピーしました/.test(notices.at(-1)));
+    assert.equal((await last())[0], body, '2 度目のコピーに、値が入らない');
+    await page.keyboard.press('ControlOrMeta+c');
+    assert.ok(!(await last())[0].includes('PLAIN1'), '3 度目は、また伏せる');
+    // 鉛筆で開いて、その中を選んだ時は、選んだとおりに写す
+    await page.click('.kinko-tab .kinko-secret-edit >> nth=0');
+    assert.equal(await attrs(), 'off,off,false', '欄の中で、自動修正が効いている');
+    await page.keyboard.press('Shift+Home');
+    await page.keyboard.press('ControlOrMeta+c');
+    assert.equal((await last())[0], 'ID: PLAIN1');
+    await page.keyboard.press('ControlOrMeta+a');
+    assert.equal(await attrs(), usual, '欄を出ても、自動修正が戻らない');
+    await page.keyboard.press('ControlOrMeta+x');
+    [text, told] = await last();
+    assert.equal(text, body, '切り取った値を失った');
+    assert.match(told, /切り取りました/);
+    await page.evaluate(async () => { await plugin.lock(); plugin.onunload(); });
+  });
   await step('ページ内を検索: 右上のメニューから開き、値を出さずに当て、閲覧と編集で続き、ロックで何も残さない', async () => {
     await page.evaluate(async () => {
       document.body.replaceChildren();

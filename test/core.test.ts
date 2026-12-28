@@ -1192,3 +1192,22 @@ test('探す: 種類の記録が文字でなくても、文字として開ける
   await a.svc.createFile(null, 'b.yaml', 'application/yaml', encodeText('key: ひまわり'));
   assert.equal((await a.svc.search('ひまわり')).length, 2);
 });
+
+test('解除: フォルダーの一覧は 1 回だけ読む（スマホでは 1 回に 0.5 秒かかる）', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  await a.svc.createFile(null, 'a.md', null, encodeText('あ'));
+  // 暗号化し直して、前の世代が残っている時も同じ
+  for (const old of [false, true]) {
+    if (old) await a.svc.reencryptAll(PW, PW2);
+    a.svc.lock();
+    let lists = 0;
+    const { listAll } = a.storage;
+    a.storage.listAll = (dir) => (lists++, listAll.call(a.storage, dir));
+    await a.svc.unlock(old ? PW2 : PW);
+    a.storage.listAll = listAll;
+    assert.equal(lists, 1);
+    assert.equal(a.svc.items().length, 1);
+    assert.deepEqual(a.svc.warnings().map((w) => w.kind), old ? ['old-epoch-present'] : []);
+  }
+});

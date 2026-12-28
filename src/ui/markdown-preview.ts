@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
-import { secretLines, tagAt } from '../core/search.ts';
+import { coverLine, secretLines, tagAt } from '../core/search.ts';
 import { secretText } from './find-read.ts';
 import {
   clearEl,
@@ -387,7 +387,7 @@ export function plainText(text: string): HTMLElement {
   box.append(pre);
   const lines = text.split('\n');
   const secret = secretLines(lines);
-  const covered = lines.map((l, i) => (!secret[i] || !l.trim() || /^[\s>]*(?:`{3,}|~{3,})/.test(l) ? l : `${/^[^:：]*[:：]\s*/.exec(l)?.[0] ?? ''}••••••`)).join('\n');
+  const covered = lines.map((l, i) => (secret[i] ? coverLine(l) : l)).join('\n');
   if (covered === text) return box;
   const btn = el('button', 'kinko-btn', '秘密の値を表示');
   btn.type = 'button';

@@ -34,7 +34,7 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
     });
     return true;
   };
-  const cards = options.markdown ? secretCards(options.secretCard) : null;
+  const cards = options.markdown ? secretCards(options.secretCard, options.onTakeSecret) : null;
   const jump = (step: 1 | -1) => (): boolean => (options.onFind(step), true);
   const replace = (v: EditorView): boolean => (options.onReplace(), openSearchPanel(v));
   const box = el('div', 'kinko-own-editor');
