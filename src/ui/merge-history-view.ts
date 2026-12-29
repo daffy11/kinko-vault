@@ -1,5 +1,5 @@
 import type { Id, ItemInfo, KinkoHost, KinkoService, MergeProposal, RevisionInfo } from '../core/api.ts';
-import { secretLines } from '../core/search.ts';
+import { secretLines } from '../core/fences.ts';
 import { freeName } from './files.ts';
 import { plainText } from './markdown-preview.ts';
 import type { ModalController } from './modal.ts';
@@ -147,7 +147,7 @@ export function mountMergeView(
         });
 
         mergeSection.append(heading, statusBanner, textarea, saveMergeBtn);
-        if (secretLines(proposal.text.split('\n')).some(Boolean)) {
+        if (secretLines(proposal.text.replace(/\r\n?/g, '\n')).some(Boolean)) {
           textarea.hidden = true;
           const show = el('button', 'kinko-btn', '秘密の値を含む本文を表示して直す');
           show.type = 'button';

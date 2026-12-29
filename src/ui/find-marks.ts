@@ -4,7 +4,7 @@
 import { StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import type { FindLine, FindTarget, PageHit } from '../core/page-find.ts';
-import { secretLines } from '../core/search.ts';
+import { secretLines } from '../core/fences.ts';
 import { inView, markRow, seenArea, uncut, valueStart } from './find-read.ts';
 
 interface Marks {
@@ -108,9 +108,9 @@ export function editorFind({ view, hidden, uncover }: EditorFindOptions): FindTa
   };
   return {
     lines(): FindLine[] {
-      const lines = view().state.doc.toString().split('\n');
-      const secret = secretLines(lines);
-      return lines.map((text, i) => (secret[i] ? { text, valueAt: valueStart(text) } : { text }));
+      const text = view().state.doc.toString();
+      const secret = secretLines(text);
+      return text.split('\n').map((text, i) => (secret[i] ? { text, valueAt: valueStart(text) } : { text }));
     },
     paint(hits, now) {
       view().dispatch({ effects: setMarks.of({ hits, now }) });

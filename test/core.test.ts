@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { KinkoError, encodeText, openKeyFile, parseContainer, type Kdf, type KdfParams } from '../src/core/crypto.ts';
 import { sodiumKdf } from '../src/core/kdf.ts';
-import { merge3 } from '../src/core/revisions.ts';
+import { headsOf, merge3, supersedes, type Revision } from '../src/core/revisions.ts';
 import { SearchIndex, parseQuery } from '../src/core/search.ts';
 import { createKinkoService, type KinkoCore } from '../src/core/service.ts';
 import { suggestPassword, weakness } from '../src/core/password.ts';
@@ -414,7 +414,10 @@ test('全再暗号化が別の端末で先に行われた時・2 台で同時に
   await a.svc.reencryptAll(PW2, 'fourth password fourth');
   await sync(a, c);
   assert.deepEqual(c.svc.warnings().map((w) => w.kind), ['newer-epoch']);
-  await a.svc.removeOldEpochs();
+  // C の世代は鍵が違うので、取り込んでいない変更があるかを確かめられない。黙っては消さない
+  assert.ok(a.svc.warnings().some((w) => w.kind === 'old-epoch-blind'));
+  await assert.rejects(a.svc.removeOldEpochs(), code('invalid'));
+  await a.svc.removeOldEpochs({ discard: true });
   assert.deepEqual(a.svc.warnings(), []);
   assert.equal(await a.svc.readText(id), '0');
 });
@@ -1210,4 +1213,232 @@ test('解除: フォルダーの一覧は 1 回だけ読む（スマホでは 1 
     assert.equal(a.svc.items().length, 1);
     assert.deepEqual(a.svc.warnings().map((w) => w.kind), old ? ['old-epoch-present'] : []);
   }
+});
+
+test('フォルダーの復元: 一緒に捨てた物だけを戻し、前に別に捨てた物はごみ箱に残す', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const make = async (parent: string | null, name: string): Promise<string> => a.svc.createFile(parent, name, null, encodeText(name));
+  const dir = await a.svc.createFolder(null, '箱');
+  const sub = await a.svc.createFolder(dir, '中');
+  const gone = await a.svc.createFolder(dir, '前に捨てたフォルダー');
+  const inGone = await make(gone, 'その中');
+  const [x, y, before] = [await make(dir, 'x.md'), await make(sub, 'y.md'), await make(sub, '前に捨てた.md')];
+  await a.svc.remove(before);
+  await a.svc.remove(gone);
+  await a.svc.remove(dir);
+  await a.svc.restore(dir);
+  assert.deepEqual([x, y, sub].map((i) => !!a.svc.item(i)), [true, true, true]);
+  assert.deepEqual(a.svc.trash().map((i) => i.id).sort(), [before, gone, inGone].sort());
+  await a.svc.restore(gone);
+  assert.ok(a.svc.item(inGone));
+});
+
+test('整理: 端末の時計が大きく飛んだら、3 日続くまで待つ', async () => {
+  const [a] = await pair();
+  assert.equal(a.svc.clockSteady(), false);
+  clock += 4 * DAY;
+  assert.equal(a.svc.clockSteady(), true);
+  clock += 400 * DAY;
+  assert.equal(a.svc.clockSteady(), false, '1 年以上飛んだ直後');
+  clock -= 400 * DAY;
+  assert.equal(a.svc.clockSteady(), false, '戻った直後');
+  clock += 2 * DAY;
+  assert.equal(a.svc.clockSteady(), false);
+  clock += 2 * DAY;
+  assert.equal(a.svc.clockSteady(), true);
+});
+
+test('前の世代から取り込んだ変更を、整理の後にもう一度知らせない', async () => {
+  const [a, b] = await pair();
+  const id = await a.svc.createFile(null, 'n.md', null, encodeText('1'));
+  await sync(a, b);
+  await a.svc.reencryptAll(PW, PW2);
+  await b.svc.write(id, b.svc.item(id)!.revId, encodeText('2'));
+  syncFiles(a, b);
+  await a.svc.refresh();
+  assert.equal((await a.svc.oldChanges()).length, 1);
+  assert.equal(await a.svc.importOldEpoch(), 1);
+  const { heads: shown } = await a.svc.proposeMerge(id);
+  await a.svc.resolve(id, { keep: shown[0]!.revId }, shown.map((h) => h.revId));
+  clock += 60 * DAY;
+  await a.svc.write(id, a.svc.item(id)!.revId, encodeText('3'));
+  clock += 60 * DAY;
+  await a.svc.prune({ retentionDays: 30 });
+  await a.svc.refresh();
+  assert.equal((await a.svc.oldChanges()).length, 0);
+  assert.ok(!a.svc.warnings().some((w) => w.kind === 'old-epoch-changes'));
+});
+
+test('統合: 改行の種類の違いを食い違いにせず、保存で元の種類に戻す', async () => {
+  const [a, b] = await pair();
+  const id = await a.svc.createFile(null, 'n.md', null, encodeText('一\r\n二\r\n三\r\n四\r\n'));
+  await sync(a, b);
+  const rev = a.svc.item(id)!.revId;
+  await a.svc.write(id, rev, encodeText('一改\n二\n三\n四\n'));
+  await b.svc.write(id, rev, encodeText('一\r\n二\r\n三\r\n四改\r\n'));
+  await sync(a, b);
+  const p = await a.svc.proposeMerge(id);
+  assert.deepEqual([p.clean, p.text], [true, '一改\n二\n三\n四改\n']);
+  await a.svc.resolve(id, { text: p.text! }, p.heads.map((h) => h.revId));
+  assert.equal(await a.svc.readText(id), '一改\r\n二\r\n三\r\n四改\r\n');
+});
+
+const texts = async (d: Device, id: string): Promise<string[]> => (await Promise.all(heads(d, id).map((r) => d.svc.readText(id, r)))).sort();
+const save = (d: Device, id: string, text: string): Promise<string> => d.svc.write(id, d.svc.item(id)!.revId, encodeText(text));
+
+test('3 つに分かれた項目で 2 つを統合しても、見せていない 3 つ目を黙って置き換えない', async () => {
+  const [b, a] = await pair();
+  const id = await b.svc.createFile(null, 'n.md', null, encodeText('元'));
+  await sync(a, b);
+  const c = await device(b.storage.files);
+  await c.svc.unlock(PW);
+  const old = a.svc.item(id)!.revId; // A の画面 1 が開いた版
+  await save(b, id, 'B の追記');
+  await sync(b, a);
+  await sync(b, c);
+  await save(a, id, 'A の画面 2');
+  await a.svc.write(id, old, encodeText('A の画面 1'));
+  await save(c, id, 'C');
+  await sync(c, a);
+  assert.deepEqual(await texts(a, id), ['A の画面 1', 'A の画面 2', 'C']);
+  const { heads: shown } = await a.svc.proposeMerge(id);
+  const seen = await Promise.all(shown.map((h) => a.svc.readText(id, h.revId)));
+  await a.svc.resolve(id, { keep: shown[0]!.revId }, shown.map((h) => h.revId));
+  const hidden = ['A の画面 1', 'A の画面 2', 'C'].find((t) => !seen.includes(t))!;
+  assert.deepEqual(await texts(a, id), [seen[0]!, hidden].sort());
+});
+
+test('端末の記録ごと複製した 2 台の変更が、2 回に分かれて届いても、どちらも残る', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const [x, y] = [await a.svc.createFile(null, 'X.md', null, encodeText('x')), await a.svc.createFile(null, 'Y.md', null, encodeText('y'))];
+  const b = await device(a.storage.files);
+  b.local.data = structuredClone(a.local.data);
+  await b.svc.unlock(PW);
+  for (const [d, id, text] of [[a, x, 'A 1'], [a, x, 'A 2'], [b, x, 'B']] as const) await save(d, id, text);
+  const first: [Map<string, Uint8Array>, Map<string, Uint8Array>] = [new Map(a.storage.files), new Map(b.storage.files)];
+  for (const [d, id, text] of [[a, y, 'A 1'], [a, y, 'A 2'], [b, y, 'B']] as const) await save(d, id, text);
+  for (const [k, v] of first[0]) b.storage.files.set(k, v);
+  for (const [k, v] of first[1]) a.storage.files.set(k, v);
+  await a.svc.refresh();
+  await b.svc.refresh();
+  for (let i = 0; i < 3; i++) await sync(a, b);
+  for (const d of [a, b]) for (const id of [x, y]) assert.deepEqual([...new Set(await texts(d, id))], ['A 2', 'B']);
+  // 読み直すたびに、枝を増やさない
+  const before = a.storage.files.size;
+  for (let i = 0; i < 3; i++) await sync(a, b);
+  assert.equal(a.storage.files.size, before);
+});
+
+test('古い控えへ戻った後に書き続けても、後から届いた元の新しい版が残る', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const id = await a.svc.createFile(null, 'n.md', null, encodeText('元'));
+  const backup = new Map(a.storage.files);
+  await save(a, id, '戻る前の本文');
+  const b = await device(a.storage.files);
+  await b.svc.unlock(PW);
+  a.storage.files.clear();
+  for (const [k, v] of backup) a.storage.files.set(k, v);
+  await a.svc.refresh();
+  a.svc.dismissRollback();
+  await save(a, id, '戻った後 1');
+  await save(a, id, '戻った後 2');
+  // 版が先、内容が後の順で届く
+  for (const [k, v] of b.storage.files) if (!k.includes('/data/') && !a.storage.files.has(k)) a.storage.files.set(k, v);
+  await a.svc.refresh();
+  await sync(a, b);
+  for (const d of [a, b]) assert.deepEqual([...new Set(await texts(d, id))], ['戻った後 2', '戻る前の本文']);
+});
+
+test('全再暗号化を 2 回した後でも、2 つ前の世代へ遅れて届いた変更を数え、取り込める', async () => {
+  const [a, b] = await pair();
+  const id = await a.svc.createFile(null, 'n.md', null, encodeText('元'));
+  await sync(a, b);
+  await save(b, id, 'B の変更');
+  await b.svc.createFile(null, 'B の新しい.md', null, encodeText('B だけ'));
+  await a.svc.reencryptAll(PW, PW2);
+  await a.svc.reencryptAll(PW2, 'third password third');
+  syncFiles(a, b);
+  await a.svc.refresh();
+  assert.equal((await a.svc.oldChanges()).length, 2);
+  await assert.rejects(a.svc.removeOldEpochs(), code('invalid'));
+  assert.equal(await a.svc.importOldEpoch(), 2);
+  assert.deepEqual(await texts(a, id), ['B の変更', '元']);
+  assert.ok(a.svc.items().some((i) => i.name === 'B の新しい.md'));
+  await a.svc.removeOldEpochs();
+  assert.deepEqual(a.svc.warnings(), []);
+});
+
+test('前の世代が残っていても、変化の無い読み直しで、前の世代の版を読み直さない', async () => {
+  const [a] = await pair();
+  for (let i = 0; i < 30; i++) await a.svc.createFile(null, `${i}.md`, null, encodeText(String(i)));
+  await a.svc.reencryptAll(PW, PW2);
+  await a.svc.refresh();
+  let reads = 0;
+  const read = a.storage.read.bind(a.storage);
+  a.storage.read = (p) => (reads++, read(p));
+  await a.svc.refresh();
+  assert.ok(reads < 10, `${reads} 個`);
+});
+
+test('先端の求め方: 版が多くても、全部を比べた時と同じ', () => {
+  let seed = 7;
+  const rnd = (n: number): number => ((seed = (Math.imul(seed, 48271) >>> 0) % 2147483647) >>> 8) % n;
+  for (let round = 0; round < 300; round++) {
+    const revs = Array.from({ length: 1 + rnd(9) }, (_, i) => ({ rev_id: String(i), vv: Object.fromEntries(['a', 'b', 'c'].flatMap((d) => (rnd(2) ? [[d, 1 + rnd(3)]] : []))) }) as unknown as Revision);
+    assert.deepEqual(headsOf(revs), revs.filter((r) => !revs.some((o) => supersedes(o, r))));
+  }
+  const many = Array.from({ length: 20_000 }, (_, i) => ({ rev_id: String(i), vv: { a: i + 1 } }) as unknown as Revision);
+  const start = performance.now();
+  assert.equal(headsOf(many).length, 1);
+  assert.ok(performance.now() - start < 1000);
+});
+
+test('「前より古い」の警告の間に書き続けても、版の記録が太り続けない', async () => {
+  const a = await device();
+  await a.svc.create(PW);
+  const id = await a.svc.createFile(null, 'n.md', null, encodeText('0'));
+  const old = new Map(a.storage.files);
+  await save(a, id, '1');
+  a.storage.files.clear();
+  for (const [k, v] of old) a.storage.files.set(k, v);
+  await a.svc.refresh();
+  assert.ok(a.svc.warnings().some((w) => w.kind === 'rollback'));
+  for (let i = 0; i < 60; i++) await save(a, id, `続き ${i}`);
+  assert.equal(heads(a, id).length, 1);
+  const sizes = [...a.storage.files].filter(([k]) => k.includes('/meta/')).map(([, v]) => v.length);
+  assert.ok(Math.max(...sizes) < 2000, String(Math.max(...sizes)));
+});
+
+test('「両方残す」は、長い名前でも読める名前の写しを作る', async () => {
+  const [a, b] = await pair();
+  const id = await a.svc.createFile(null, `1. ${'あ'.repeat(240)}`, 'text/markdown', encodeText('元'));
+  await sync(a, b);
+  await save(a, id, 'A');
+  await save(b, id, 'B');
+  await sync(a, b);
+  const { heads: shown } = await a.svc.proposeMerge(id);
+  await a.svc.resolve(id, { both: true }, shown.map((h) => h.revId));
+  a.svc.lock();
+  await a.svc.unlock(PW);
+  assert.equal(a.svc.items().length, 2);
+  assert.ok(a.svc.items().every((i) => i.name.length <= 255));
+  assert.deepEqual(a.svc.warnings(), []);
+});
+
+test('統合案を保存しても、片方だけが変えた名前と場所が残る', async () => {
+  const [a, b] = await pair();
+  const [id, dir] = [await a.svc.createFile(null, 'n.md', null, encodeText('一\n二\n')), await a.svc.createFolder(null, '箱')];
+  await sync(a, b);
+  await a.svc.rename(id, '新しい名前.md');
+  await a.svc.move(id, dir);
+  await save(b, id, '一\n二改\n');
+  await sync(a, b);
+  const p = await a.svc.proposeMerge(id);
+  assert.deepEqual([p.clean, p.text], [true, '一\n二改\n']);
+  await a.svc.resolve(id, { text: p.text! }, p.heads.map((h) => h.revId));
+  const now = a.svc.item(id)!;
+  assert.deepEqual([now.name, now.parentId, now.conflict, await a.svc.readText(id)], ['新しい名前.md', dir, false, '一\n二改\n']);
 });

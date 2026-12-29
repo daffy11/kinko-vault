@@ -17,10 +17,14 @@ export interface Storage {
 export interface LocalState {
   load(): LocalData | null;
   save(data: LocalData): void;
+  /** 金庫のフォルダーの名前や場所が変わる前の、同じ金庫の記録を引き継ぐ。無ければ null */
+  adopt?(vaultId: string): LocalData | null;
 }
 export interface LocalData {
   deviceId: string;
   vaultId: string;
+  /** 前に使っていた番号。複製した端末と重なっていたため、変えた物。後から届く版も、重なりを確かめる */
+  former?: string[];
   /** これまでに見た最大の世代番号 */
   epochNo: number;
   /** 項目ごとに、これまでに見た版ベクトルの最大値 */
@@ -31,6 +35,10 @@ export interface LocalData {
   ignored?: string[];
   /** 保存できないままロックした時の、書きかけ。その世代の鍵で暗号化してある */
   drafts?: Draft[];
+  /** 前の世代から取り込んだ版。今の世代の整理で消えても、また知らせないため */
+  taken?: string[];
+  /** 整理のための時計。at は前に見た時刻、since は、大きく飛ばずに続いている時刻の始まり */
+  clock?: { at: number; since: number };
   /** ごみ箱の物の、入口の場所。戻した時に置き直す。その世代の鍵で暗号化してある */
   kept?: { epochId: string; sealed: string };
 }

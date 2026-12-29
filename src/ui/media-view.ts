@@ -570,6 +570,8 @@ export function mountMediaView(
         if (mediaEl instanceof HTMLVideoElement) {
           mediaEl.playsInline = true;
         }
+        // 見ている・聴いている間は、触れていなくても、使っているとみなす
+        mediaEl.addEventListener('timeupdate', () => host.active?.());
         mediaEl.src = handle.url;
         stage.append(mediaEl);
       },

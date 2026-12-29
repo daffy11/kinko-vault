@@ -298,7 +298,10 @@ export function createKinkoApp(container: HTMLElement, service: KinkoService, ho
     } else if (phase !== 'unlocked') return;
     else if (ev.type === 'items') {
       list?.refresh();
-      if (detail.kind === 'note' || detail.kind === 'media') detail.view.onItemsUpdated();
+      const id = detailId();
+      // 開いている物を、サイドバーか別の端末でごみ箱へ移した。書きかけがある時は、閉じずに残す
+      if (id && !service.item(id) && detail.kind !== 'sub' && !(detail.kind === 'note' && detail.view.dirty())) back();
+      else if (detail.kind === 'note' || detail.kind === 'media') detail.view.onItemsUpdated();
       else if (detail.kind === 'home') showHome();
     } else if (ev.type === 'warnings') {
       list?.setWarnings(service.warnings().length);

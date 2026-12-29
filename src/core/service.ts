@@ -75,6 +75,7 @@ export interface PruneOptions {
 }
 export interface KinkoCore extends KinkoService {
   /** 古い版を片付ける。戻り値は消した版の数。 */
+  clockSteady(): boolean;
   prune(opts: PruneOptions): Promise<number>;
 }
 
@@ -175,6 +176,8 @@ class Epoch {
   readonly damaged = new Set<string>();
   /** object_id → パス。同期ソフトが作った複製も並べ、前の物から試す */
   objects = new Map<string, string[]>();
+  /** 項目ごとの先端。版が増減した項目だけ、求め直す */
+  private readonly tops = new Map<string, Revision[]>();
   constructor(keys: EpochKeys) {
     this.keys = keys;
   }
@@ -183,6 +186,7 @@ class Epoch {
     this.metaFiles.set(path, rev.rev_id);
     if (this.revs.has(rev.rev_id)) return;
     this.revs.set(rev.rev_id, rev);
+    this.tops.delete(rev.item_id);
     const list = this.byItem.get(rev.item_id);
     if (list) list.push(rev);
     else this.byItem.set(rev.item_id, [rev]);
@@ -193,6 +197,7 @@ class Epoch {
     if (!id || [...this.metaFiles.values()].includes(id)) return;
     const rev = this.revs.get(id)!;
     this.revs.delete(id);
+    this.tops.delete(rev.item_id);
     const rest = this.byItem.get(rev.item_id)!.filter((r) => r !== rev);
     if (rest.length) this.byItem.set(rev.item_id, rest);
     else this.byItem.delete(rev.item_id);
@@ -237,6 +242,17 @@ class Epoch {
       progress?.(++done, fresh.length);
     });
   }
+  heads(id: string): Revision[] {
+    let top = this.tops.get(id);
+    if (!top) this.tops.set(id, (top = headsOf(this.byItem.get(id) ?? [])));
+    return top;
+  }
+  /** ロックした時に、読んだ中身を手放す */
+  clear(): void {
+    this.revs.clear();
+    this.byItem.clear();
+    this.tops.clear();
+  }
   itemVv(id: string): VersionVector {
     return mergeVv((this.byItem.get(id) ?? []).map((r) => r.vv));
   }
@@ -277,7 +293,11 @@ interface Session {
   alive: boolean;
   epoch: Epoch;
   link: LinkPayload | null;
+  /** 残っている前の世代の、読めた版。読み直すたびに全部を読まないよう、持っておく */
+  past: Map<string, Epoch>;
   readOnly: boolean;
+  /** 開いている間に、金庫のファイルが丸ごと無くなった。戻るまで書き込まない */
+  gone: boolean;
   /** この端末で前に開いた世代より古い。承知するまで書き込まない */
   rolledBack: boolean;
   /** この世代を開けるパスワードの数 */
@@ -307,6 +327,8 @@ class Service implements KinkoCore {
   private forgetful = false;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly strays = new Strays();
+  /** この起動の間に作った、枝の番号。続きを書く時に使い回し、版ベクトルを長くしない */
+  private readonly branches = new Set<string>();
 
   constructor(o: ServiceOptions) {
     this.o = o;
@@ -348,6 +370,7 @@ class Service implements KinkoCore {
   }
   private needWritable(): Session {
     const s = this.need();
+    if (s.gone) throw new KinkoError('io', '金庫のフォルダーが見当たらないため、保存できません。金庫の設定の警告を確かめてください。');
     if (s.readOnly)
       throw new KinkoError(
         'invalid',
@@ -580,17 +603,34 @@ class Service implements KinkoCore {
   }
   /** 退避した後に、別の端末で暗号化し直していたら、前の世代の鍵で開く */
   private async draftKeys(s: Session, epochId: string): Promise<EpochKeys> {
-    if (epochId === s.epoch.keys.epochId) return s.epoch.keys;
-    if (epochId !== s.link?.prev_epoch_id) throw new KinkoError('not-found', '書きかけを開く鍵が見つかりません。');
-    const vmk = fromHex(s.link.prev_vmk);
-    const keys = await deriveEpochKeys(vmk, s.epoch.keys.vaultId, epochId, s.epoch.keys.epochNo - 1);
-    vmk.fill(0);
+    const keys = [s.epoch.keys, ...(await this.pastKeys(s))].find((k) => k.epochId === epochId);
+    if (!keys) throw new KinkoError('not-found', '書きかけを開く鍵が見つかりません。');
     return keys;
+  }
+  /** link.enc をたどれる、前の世代の鍵。新しい物から並べる */
+  private async pastKeys(s: Session): Promise<EpochKeys[]> {
+    const { vaultId, epochNo } = s.epoch.keys;
+    const out: EpochKeys[] = [];
+    let link = s.link;
+    for (let no = epochNo - 1; link && no >= 1; no--) {
+      const vmk = fromHex(link.prev_vmk);
+      const keys = await deriveEpochKeys(vmk, vaultId, link.prev_epoch_id, no);
+      vmk.fill(0);
+      out.push(keys);
+      if (no === 1) break;
+      link = await this.storage
+        .read(`${keys.epochId}/link.enc`)
+        .then((raw) => openFile(keys, raw, 'link'))
+        .then((f) => parseLink(f.payload, keys))
+        .catch(() => null);
+    }
+    return out;
   }
 
   private async start(keys: EpochKeys, readOnly: boolean, listing?: string[]): Promise<void> {
-    const s: Session = { alive: true, epoch: new Epoch(keys), link: null, readOnly, rolledBack: false, passwords: 1, brokenKeys: 0, urls: new Set(), index: new SearchIndex() };
-    const old = this.o.local.load();
+    const s: Session = { alive: true, epoch: new Epoch(keys), link: null, past: new Map(), gone: false, readOnly, rolledBack: false, passwords: 1, brokenKeys: 0, urls: new Set(), index: new SearchIndex() };
+    const here = this.o.local.load();
+    const old = here?.vaultId === keys.vaultId ? here : this.o.local.adopt?.(keys.vaultId);
     this.localData =
       old && old.vaultId === keys.vaultId ? old : { deviceId: toHex(randomBytes(8)), vaultId: keys.vaultId, epochNo: keys.epochNo, seen: {} };
     if (!readOnly && keys.epochNo < this.localData.epochNo) s.readOnly = s.rolledBack = true;
@@ -611,6 +651,7 @@ class Service implements KinkoCore {
 
   private async load(s: Session, listing?: string[]): Promise<void> {
     listing ??= await this.storage.listAll('');
+    s.gone = !listing.some((p) => p.endsWith('.enc'));
     const strays = await this.strays.find(this.storage, listing);
     await s.epoch.sync(this.storage, listing, strays, (done, total) => {
       if (done === total || done % 50 === 0) this.emit({ type: 'progress', label: '一覧を読み込んでいます', done, total });
@@ -637,8 +678,9 @@ class Service implements KinkoCore {
     for (const u of s.urls) URL.revokeObjectURL(u);
     s.urls.clear();
     s.index.drop();
-    s.epoch.revs.clear();
-    s.epoch.byItem.clear();
+    s.epoch.clear();
+    for (const e of s.past.values()) e.clear();
+    s.past.clear();
     s.link = null;
     this.setPhase('locked');
   }
@@ -669,7 +711,8 @@ class Service implements KinkoCore {
     };
     const { epoch } = s;
     const seen = Object.entries(this.localData!.seen).filter(([id, vv]) => !covers(epoch.itemVv(id), vv)).length;
-    add('rollback', seen, `${seen} 件が、この端末で前に見た時より古いか、見当たりません。同期の途中でなければ、古い内容へ戻された可能性があります。`);
+    add('vault-missing', s.gone ? 1 : 0, '金庫のフォルダーが見当たらないか、空です。移したか名前を変えた時は、設定の「金庫のフォルダー」を新しい場所にしてください。戻るまで、変更は保存できません。');
+    add('rollback', s.gone ? 0 : seen, `${seen} 件が、この端末で前に見た時より古いか、見当たりません。同期の途中でなければ、古い内容へ戻された可能性があります。`);
     if (s.rolledBack) add('rollback', 1, 'この端末で前に開いた世代より、古い世代の金庫です。古い内容へ戻された可能性があるため、承知するまで変更できません。');
     const unreadable = epoch.unreadable.size + this.strays.unreadable;
     add('unreadable', unreadable, `${unreadable} 個のファイルが読めません。同期の途中か、壊れています。自動では消しません。`);
@@ -693,8 +736,10 @@ class Service implements KinkoCore {
       const unknown = [...epochs].filter((e) => !old.has(e)).length;
       add('unknown-epoch', unknown, `前の世代と確かめられない世代が ${unknown} 個あります。新しい世代の鍵がまだ届いていないか、別の金庫の物です。自動では消しません。`);
       if (epochs.size > unknown) {
-        const pending = (await this.pendingOld(s, listing).catch(() => null))?.list.length ?? 0;
-        add('old-epoch-changes', pending, `前の世代に、取り込んでいない変更が ${pending} 件あります。心当たりがある時だけ取り込んでください。`);
+        const pending = await this.pendingOld(s, listing).catch(() => ({ list: [], checked: new Set<string>() }));
+        add('old-epoch-changes', pending.list.length, `前の世代に、取り込んでいない変更が ${pending.list.length} 件あります。心当たりがある時だけ取り込んでください。`);
+        const blind = [...epochs].filter((e) => old.has(e) && !pending.checked.has(e)).length;
+        add('old-epoch-blind', blind, `前の世代のうち ${blind} 個は、今の世代とのつながりの記録が無いため、取り込んでいない変更があるかを確かめられません。`);
         add('old-epoch-present', epochs.size - unknown, '前の世代のファイルが残っています。全部の端末で新しい世代を確認してから消してください。');
       }
     }
@@ -716,20 +761,7 @@ class Service implements KinkoCore {
     const { vaultId, epochId, epochNo } = s.epoch.keys;
     const keys = (await this.keyFiles([], listing).catch(() => [])).map((k) => k.header);
     const out = new Set(keys.filter((h) => h.vault_id === vaultId && h.epoch_no < epochNo).map((h) => h.epoch_id));
-    let link = s.link;
-    for (let no = epochNo - 1; link && no >= 1; no--) {
-      const id: string = link.prev_epoch_id;
-      out.add(id);
-      if (no === 1) break;
-      const vmk = fromHex(link.prev_vmk);
-      const prev = await deriveEpochKeys(vmk, vaultId, id, no);
-      vmk.fill(0);
-      link = await this.storage
-        .read(`${id}/link.enc`)
-        .then((raw) => openFile(prev, raw, 'link'))
-        .then((f) => parseLink(f.payload, prev))
-        .catch(() => null);
-    }
+    for (const k of await this.pastKeys(s)) out.add(k.epochId);
     out.delete(epochId);
     return out;
   }
@@ -754,8 +786,12 @@ class Service implements KinkoCore {
    */
   private async separateClone(s: Session): Promise<void> {
     const d = this.localData!;
-    const me = d.deviceId;
     if (s.readOnly) return;
+    // 重なりに気付いて番号を変えた後にも、前の番号の版は遅れて届く
+    for (const me of [d.deviceId, ...(d.former ?? [])]) await this.separate(s, me);
+  }
+  private async separate(s: Session, me: string): Promise<void> {
+    const d = this.localData!;
     const mine = new Map<string, Revision[]>();
     for (const [id, revs] of s.epoch.byItem) {
       const own = revs.filter((r) => r.device_id === me);
@@ -765,17 +801,22 @@ class Service implements KinkoCore {
       if (unknown || new Set(counts).size < counts.length) mine.set(id, own);
     }
     if (!mine.size) return;
-    d.deviceId = toHex(randomBytes(8));
-    this.remember();
+    if (me === d.deviceId) {
+      d.former = [...(d.former ?? []), me];
+      d.deviceId = toHex(randomBytes(8));
+      this.remember();
+    }
     for (const [id, own] of mine) {
-      const reached = new Set<Revision>(headsOf(s.epoch.byItem.get(id)!));
+      const reached = new Set<Revision>(s.epoch.heads(id));
       const twins = [...reached].filter((h) => [...reached].some((o) => o.rev_id < h.rev_id && covers(o.vv, h.vv)));
       for (const r of reached) for (const p of r.parents) if (s.epoch.revs.has(p)) reached.add(s.epoch.revs.get(p)!);
       const from = Math.min(...[...reached].map((r) => r.vv[me] ?? Infinity));
       // 番号の上では置き換わっているのに、最新の版の元をたどっても出てこない物。整理で途切れた所より前は、判断できないので触れない
       const off = own.filter((r) => !reached.has(r) && r.vv[me]! >= from);
       const lost = off.filter((r) => !off.some((o) => o.parents.includes(r.rev_id)));
-      for (const r of [...twins, ...lost]) if (s.epoch.available(r.content)) await this.branch(s, r, r.content);
+      // 内容がまだ届いていない物も、枝にしておく。もう枝にした物は、増やさない
+      const branched = new Set(s.epoch.byItem.get(id)!.flatMap((r) => r.parents));
+      for (const r of [...twins, ...lost]) if (!branched.has(r.rev_id)) await this.branch(s, r, r.content);
     }
   }
   /** その版の内容を、今あるどの版も置き換えず、どの版にも置き換えられない、別の枝として書く */
@@ -824,9 +865,8 @@ class Service implements KinkoCore {
   // ---- 一覧 ----
 
   private heads(s: Session, id: string): Revision[] {
-    const revs = s.epoch.byItem.get(id);
-    if (!revs) throw new KinkoError('not-found', '項目が見つかりません。');
-    return headsOf(revs).sort(preferred);
+    if (!s.epoch.byItem.has(id)) throw new KinkoError('not-found', '項目が見つかりません。');
+    return [...s.epoch.heads(id)].sort(preferred);
   }
 
   private all(): Map<string, ItemInfo> {
@@ -894,6 +934,36 @@ class Service implements KinkoCore {
       const rev = alive.has(id) ? null : this.lastLive(s, id);
       return rev ? [this.info(rev)] : [];
     });
+  }
+  /** フォルダーと一緒に捨てた物。前に別に捨てた物は含めない */
+  private removedWith(s: Session, folder: Id): Set<Id> {
+    const inside = new Map<Id, { id: Id; at: number }[]>();
+    for (const id of s.epoch.byItem.keys()) {
+      const at = this.removedAt(id);
+      const parent = at === null ? null : this.lastLive(s, id)?.parent_id;
+      if (at !== null && parent) inside.set(parent, [...(inside.get(parent) ?? []), { id, at }]);
+    }
+    const under = new Map<Id, number>();
+    const queue = [folder];
+    for (const p of queue)
+      for (const c of inside.get(p) ?? []) {
+        if (c.id === folder || under.has(c.id)) continue;
+        under.set(c.id, c.at);
+        queue.push(c.id);
+      }
+    const top = this.removedAt(folder) ?? 0;
+    const others = [...under].filter(([, at]) => at <= top).sort((a, b) => b[1] - a[1]);
+    const same = others.filter(([, at]) => at === top);
+    // 0.3.6 までは、奥から 1 つずつ、別の時刻で捨てていた。間の空いていない続きを、同じ操作とみなす
+    const out = new Set<Id>(same.map(([id]) => id));
+    let last = top;
+    if (!same.length)
+      for (const [id, at] of others) {
+        if (last - at > 10_000) break;
+        out.add(id);
+        last = at;
+      }
+    return out;
   }
   removedAt(id: Id): number | null {
     const s = this.need();
@@ -1073,20 +1143,16 @@ class Service implements KinkoCore {
     itemId: string,
     parents: Revision[],
     next: Pick<Revision, 'kind' | 'name' | 'parent_id' | 'deleted' | 'content' | 'created_at'>,
+    at = this.now(),
   ): Promise<Revision> {
     const me = this.localData!.deviceId;
-    const known = s.epoch.byItem.get(itemId) ?? [];
     const base = mergeVv(parents.map((p) => p.vv));
-    const last = Math.max(0, this.localData!.seen[itemId]?.[me] ?? 0, ...known.map((r) => r.vv[me] ?? 0));
-    let device = me;
-    let vv: VersionVector = { ...base, [me]: last + 1 };
-    // 元にしていない先端まで置き換えてしまうなら、別の枝にして必ず分岐として残す
-    // 前に見た版が見当たらない時も同じ。後から戻ってきた版を、黙って置き換えないため
-    const unseen = !covers(mergeVv(known.map((r) => r.vv)), this.localData!.seen[itemId] ?? {});
-    if (unseen || headsOf(known).some((h) => !covers(base, h.vv) && covers(vv, h.vv))) {
-      device = toHex(randomBytes(8));
-      vv = { ...base, [device]: 1 };
-    }
+    const last = mergeVv([this.localData!.seen[itemId] ?? {}, ...[s.epoch, ...s.past.values()].map((e) => e.itemVv(itemId))]);
+    // 番号の続きにするのは、元にした版が、その番号の最後の版まで含む時だけ。飛ばすと、元にしていない版まで置き換えたことになる
+    // 古い版から書いた時と、前に見た版が見当たらない時は、新しい枝の番号にして、必ず分岐として残す
+    let device = [me, ...this.branches].find((d) => (d === me || d in base) && (base[d] ?? 0) === (last[d] ?? 0));
+    if (!device) this.branches.add((device = toHex(randomBytes(8))));
+    const vv: VersionVector = { ...base, [device]: (base[device] ?? 0) + 1 };
     const rev: Revision = {
       rev_id: newId(),
       item_id: itemId,
@@ -1095,7 +1161,7 @@ class Service implements KinkoCore {
       parent_id: next.parent_id,
       deleted: next.deleted,
       created_at: next.created_at,
-      modified_at: Math.max(this.now(), ...parents.map((p) => p.modified_at + 1)),
+      modified_at: Math.max(at, ...parents.map((p) => p.modified_at + 1)),
       device_id: device,
       vv,
       parents: parents.map((p) => p.rev_id),
@@ -1184,9 +1250,11 @@ class Service implements KinkoCore {
       const targets = [id];
       for (let i = 0; i < targets.length; i++) for (const c of this.all().values()) if (c.parentId === targets[i]) targets.push(c.id);
       // 途中で止まっても迷子が出ないよう、奥から消す
+      // 全部を同じ時刻にする。戻す時に、一緒に捨てた物だけを戻すため
+      const at = Math.max(this.now(), ...targets.flatMap((t) => this.heads(s, t).map((h) => h.modified_at + 1)));
       for (const t of targets.reverse()) {
         const heads = this.heads(s, t);
-        await this.commit(s, t, heads, { ...heads[0]!, deleted: true, content: null });
+        await this.commit(s, t, heads, { ...heads[0]!, deleted: true, content: null }, at);
       }
     });
   }
@@ -1210,13 +1278,14 @@ class Service implements KinkoCore {
       };
       const rev = revId ? this.revision(s, id, revId) : this.lastLive(s, id);
       if (!rev || rev.deleted) throw new KinkoError('not-found', '復元できる版がありません。');
+      const together = gone && rev.kind === 'folder' ? this.removedWith(s, id) : null;
       await one(id, rev);
-      if (!gone || rev.kind !== 'folder') return;
+      if (!together) return;
       const queue = [id];
       for (const folder of queue)
         for (const child of [...s.epoch.byItem.keys()]) {
           const live = this.all().has(child) ? null : this.lastLive(s, child);
-          if (live?.parent_id !== folder) continue;
+          if (live?.parent_id !== folder || !together.has(child)) continue;
           await one(child, live);
           if (live.kind === 'folder') queue.push(child);
         }
@@ -1233,18 +1302,24 @@ class Service implements KinkoCore {
     if (!a.content || !b.content || !isText(a.content.mime, a.name) || !isText(b.content.mime, b.name)) return { heads, text: null, clean: false };
     // 片方の内容が届かない・文字として読めない時も、どちらを残すかは選べるようにする
     const read = (r: Revision): Promise<string | null> => this.readText(id, r.rev_id).catch(() => null);
-    const [ta, tb] = [await read(a), await read(b)];
+    const [ra, rb] = [await read(a), await read(b)];
     this.check(s);
-    if (ta === null || tb === null) return { heads, text: null, clean: false };
-    const base = s.epoch.byItem
-      .get(id)!
-      .filter((r) => r.content && s.epoch.available(r.content) && covers(a.vv, r.vv) && covers(b.vv, r.vv))
-      .sort((x, y) => (supersedes(x, y) ? -1 : supersedes(y, x) ? 1 : y.modified_at - x.modified_at))[0];
+    if (ra === null || rb === null) return { heads, text: null, clean: false };
+    // 改行の種類だけの違いを、食い違いにしない。保存する時に、元の種類へ戻す
+    const lf = (t: string): string => t.replace(/\r\n?/g, '\n');
+    const [ta, tb] = [lf(ra), lf(rb)];
+    const base = this.commonBase(s, id, [a, b], (r) => !!r.content && s.epoch.available(r.content));
     const label = (r: Revision): string => `${r.device_id === this.localData!.deviceId ? 'この端末' : '別の端末'} ${stamp(r.modified_at)}`;
-    const baseText = (base && (await read(base))) ?? '';
+    const baseText = lf((base && (await read(base))) ?? '');
     this.check(s);
     const m = merge3(baseText, ta, tb, [label(a), label(b)]);
     return { heads, ...m };
+  }
+
+  /** どの先端も含んでいる、いちばん新しい版 */
+  private commonBase(s: Session, id: Id, heads: Revision[], usable: (r: Revision) => boolean = () => true): Revision | undefined {
+    const shared = s.epoch.byItem.get(id)!.filter((r) => usable(r) && heads.every((h) => supersedes(h, r)));
+    return headsOf(shared).sort(preferred)[0];
   }
 
   resolve(id: Id, how: { keep: Id } | { text: string } | { both: true }, shown: Id[]): Promise<void> {
@@ -1262,16 +1337,25 @@ class Service implements KinkoCore {
         await this.commit(s, id, heads, keep);
       } else if ('text' in how) {
         if (!top.content) throw new KinkoError('invalid', 'この項目には、本文を保存できません。');
-        await this.commit(s, id, heads, { ...top, content: await this.store(s, encodeText(how.text), top.content.mime) });
+        const crlf = (await this.readText(id, top.rev_id).catch(() => '')).includes('\r\n');
+        // 片方だけが変えた名前と場所は、そちらを採る。両方が違う物に変えていれば、代表の物
+        const alive = distinct.filter((h) => !h.deleted);
+        const base = this.commonBase(s, id, alive);
+        const pick = <K extends 'name' | 'parent_id'>(key: K): Revision[K] => {
+          const changed = new Set(alive.map((h) => h[key]).filter((v) => !base || v !== base[key]));
+          return changed.size === 1 ? [...changed][0]! : top[key];
+        };
+        await this.commit(s, id, heads, { ...top, name: pick('name'), parent_id: pick('parent_id'), content: await this.store(s, encodeText(crlf ? how.text.replace(/\r?\n/g, '\r\n') : how.text), top.content.mime) });
       } else {
         // 控えを先に作り、全部できてから 1 つにまとめる
         for (const h of distinct.slice(1)) {
           if (h.deleted || h.kind === 'folder') continue;
+          // 「1. 長い題」のような名前の後ろを、拡張子と間違えない
           const dot = h.name.lastIndexOf('.');
-          const [stem, ext] = dot > 0 ? [h.name.slice(0, dot), h.name.slice(dot)] : [h.name, ''];
+          const [stem, ext] = dot > 0 && h.name.length - dot <= 24 ? [h.name.slice(0, dot), h.name.slice(dot)] : [h.name, ''];
           const suffix = ` (分岐 ${stamp(h.modified_at).replace(/[/:]/g, '-')})${ext}`;
           const parent = h.parent_id && this.all().get(h.parent_id)?.kind === 'folder' ? h.parent_id : null;
-          await this.commit(s, newId(), [], { ...h, name: stem.slice(0, 255 - suffix.length) + suffix, parent_id: parent });
+          await this.commit(s, newId(), [], { ...h, name: checkName(stem.slice(0, 255 - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix), parent_id: parent });
         }
         await this.commit(s, id, heads, top);
       }
@@ -1388,6 +1472,7 @@ class Service implements KinkoCore {
         vmk.fill(0);
         oldVmk.fill(0);
       }
+      s.past.set(old.keys.epochId, old);
       s.epoch = new Epoch(keys);
       s.link = null;
       await this.load(s);
@@ -1396,35 +1481,57 @@ class Service implements KinkoCore {
     });
   }
 
-  /** 前の世代にあって、今の世代に含まれない版（先端だけ） */
-  private async pendingOld(s: Session, listing?: string[]): Promise<{ old: Epoch; list: Revision[] } | null> {
-    if (!s.link) return null;
-    const vmk = fromHex(s.link.prev_vmk);
-    const old = new Epoch(await deriveEpochKeys(vmk, s.epoch.keys.vaultId, s.link.prev_epoch_id, s.epoch.keys.epochNo - 1));
-    vmk.fill(0);
+  /** 前の世代にあって、今の世代に含まれない版（先端だけ）。checked は、中身を確かめられた世代 */
+  private async pendingOld(s: Session, listing?: string[]): Promise<{ list: { rev: Revision; from: Epoch }[]; checked: Set<string> }> {
     listing ??= await this.storage.listAll('');
-    await old.sync(this.storage, listing, await this.strays.find(this.storage, listing));
+    const strays = await this.strays.find(this.storage, listing);
+    const checked = new Set<string>();
+    const found = new Map<string, { rev: Revision; from: Epoch }>();
+    const byItem = new Map<string, Revision[]>();
+    for (const keys of await this.pastKeys(s)) {
+      const old = s.past.get(keys.epochId) ?? new Epoch(keys);
+      s.past.set(keys.epochId, old);
+      await old.sync(this.storage, listing, strays);
+      this.check(s);
+      checked.add(keys.epochId);
+      for (const rev of old.revs.values()) {
+        const same = found.get(rev.rev_id);
+        if (!same) byItem.set(rev.item_id, [...(byItem.get(rev.item_id) ?? []), rev]);
+        if (!same || (!same.from.available(rev.content) && old.available(rev.content))) found.set(rev.rev_id, { rev, from: old });
+      }
+    }
     const taken = new Set([...s.epoch.revs.values()].flatMap((r) => r.parents)); // 取り込み済みの版は、元の rev_id を parents に持つ
-    const list = [...old.byItem.values()].flatMap((revs) => headsOf(revs)).filter((r) => !covers(s.epoch.itemVv(r.item_id), r.vv) && !taken.has(r.rev_id));
-    return { old, list };
+    const heads = [...byItem.values()].flatMap(headsOf);
+    // 取り込んだ版は、後の整理で消えることがある。この端末でも覚えておく
+    const d = this.localData!;
+    const known = heads.map((r) => r.rev_id).filter((r) => taken.has(r) || d.taken?.includes(r));
+    if (known.length !== (d.taken?.length ?? 0)) {
+      d.taken = known;
+      this.remember();
+    }
+    // 記録ごと複製した端末があると、同じ番号の別の版がありうる。番号では含んでいても、中身は含んでいない
+    const twin = (r: Revision): boolean =>
+      [...byItem.get(r.item_id)!, ...(s.epoch.byItem.get(r.item_id) ?? [])].some((o) => o.rev_id !== r.rev_id && o.device_id === r.device_id && o.vv[r.device_id] === r.vv[r.device_id]);
+    const list = heads.filter((r) => !known.includes(r.rev_id) && !s.epoch.revs.has(r.rev_id) && (!covers(s.epoch.itemVv(r.item_id), r.vv) || twin(r)));
+    return { list: list.map((r) => found.get(r.rev_id)!), checked };
   }
   async oldChanges(): Promise<{ name: string; kind: ItemInfo['kind']; deleted: boolean; modifiedAt: number; exists: boolean }[]> {
     const s = this.need();
     const pending = await this.pendingOld(s);
     this.check(s);
-    return (pending?.list ?? []).map((r) => ({ name: r.name, kind: r.kind, deleted: r.deleted, modifiedAt: r.modified_at, exists: this.all().has(r.item_id) }));
+    return pending.list.map(({ rev: r }) => ({ name: r.name, kind: r.kind, deleted: r.deleted, modifiedAt: r.modified_at, exists: this.all().has(r.item_id) }));
   }
   importOldEpoch(): Promise<number> {
     return this.exclusive(async () => {
       const s = this.needWritable();
       const pending = await this.pendingOld(s);
       let n = 0;
-      for (const rev of pending?.list ?? []) {
-        if (!pending!.old.available(rev.content)) continue;
+      for (const { rev, from } of pending.list) {
+        if (!from.available(rev.content)) continue;
         this.check(s);
         let content = rev.content;
         if (content) {
-          const data = await pending!.old.readContent(this.storage, content);
+          const data = await from.readContent(this.storage, content);
           content = await this.store(s, data, content.mime);
           data.fill(0);
         }
@@ -1450,8 +1557,9 @@ class Service implements KinkoCore {
       const present = new Set((await this.storage.listAll('')).map((p) => p.split('/')[0]!).filter((d) => isId(d) && d !== epochId));
       if (present.size && ![...present].some((d) => old.has(d)))
         throw new KinkoError('invalid', '前の世代と確かめられる物がありません。残っているのは、鍵がまだ届いていない新しい世代か、別の金庫の物かもしれないため、消しません。');
-      const pending = (await this.pendingOld(s))?.list.length ?? 0;
-      if (pending && !opts.discard) throw new KinkoError('invalid', `前の世代に、取り込んでいない変更が ${pending} 件あります。先に取り込むか、捨ててよいかを確かめてください。`);
+      const { list, checked } = await this.pendingOld(s);
+      if (list.length && !opts.discard) throw new KinkoError('invalid', `前の世代に、取り込んでいない変更が ${list.length} 件あります。先に取り込むか、捨ててよいかを確かめてください。`);
+      if ([...present].some((d) => old.has(d) && !checked.has(d)) && !opts.discard) throw new KinkoError('invalid', '前の世代に、取り込んでいない変更があるかを確かめられない物があります。捨ててよいかを確かめてください。');
       for (const k of files) if (old.has(k.header.epoch_id)) await this.removeKey(k);
       for (const d of [...present].filter((e) => old.has(e))) {
         for (const p of await this.storage.listAll(d)) if (p.endsWith('.enc')) await this.storage.remove(p);
@@ -1471,6 +1579,16 @@ class Service implements KinkoCore {
       return false;
     }
   }
+  /** 端末の時計が、大きく飛ばずに 3 日続いているか。狂った時計で、ごみ箱を早く空にしないため */
+  clockSteady(): boolean {
+    this.need();
+    const d = this.localData!;
+    const now = this.now();
+    const jumped = !d.clock || now < d.clock.at - DAY || now > d.clock.at + 45 * DAY;
+    d.clock = { at: now, since: jumped ? now : d.clock!.since };
+    this.remember();
+    return now - d.clock.since >= 3 * DAY;
+  }
   prune({ retentionDays }: PruneOptions): Promise<number> {
     return this.exclusive(async () => {
       const s = this.need();
@@ -1481,18 +1599,28 @@ class Service implements KinkoCore {
       const told = epoch.damaged.size;
       epoch.damaged.clear();
       for (const [id, revs] of [...epoch.byItem]) {
-        if (!headsOf(revs).every((h) => epoch.available(h.content))) continue; // 最新の内容がそろうまで、古い物を消さない
+        const heads = epoch.heads(id);
+        if (!heads.every((h) => epoch.available(h.content))) continue; // 最新の内容がそろうまで、古い物を消さない
         const old: Revision[] = [];
-        for (const r of revs) {
-          const over = revs.filter((o) => supersedes(o, r));
-          if (!over.length) continue;
-          const replacedAt = Math.min(...over.map((o) => o.modified_at));
+        // 置き換えた版は、必ず後の時刻を持つ。時刻の順に並べ、すぐ後ろだけを見る
+        const line = [...revs].sort((a, b) => a.modified_at - b.modified_at);
+        for (const [i, r] of line.entries()) {
+          if (heads.includes(r)) continue;
+          let replacedAt = Infinity;
           // 続けて保存した途中の版は 7 日で間引く。別の端末が、それを元に書いて同期する前に消さないよう、短くしすぎない
-          const draft = over.some((o) => o.device_id === r.device_id && !o.deleted && !r.deleted && o.modified_at - r.modified_at < 600_000 && now - o.modified_at > 7 * DAY);
+          let draft = false;
+          for (let j = i + 1; j < line.length && !draft; j++) {
+            const o = line[j]!;
+            const soon = o.modified_at - r.modified_at < 600_000;
+            if (!soon && replacedAt < Infinity) break;
+            if (!supersedes(o, r)) continue;
+            replacedAt = Math.min(replacedAt, o.modified_at);
+            draft = soon && o.device_id === r.device_id && !o.deleted && !r.deleted && now - o.modified_at > 7 * DAY;
+          }
           if (now - replacedAt > retentionDays * DAY || draft) old.push(r);
         }
         // ファイルがあっても、途中で切れているか壊れていることがある。残す物が本当に読める時だけ、古い物を消す
-        if (old.length && (await this.intact(s, id, headsOf(revs)))) doomed.push(...old);
+        if (old.length && (await this.intact(s, id, heads))) doomed.push(...old);
         this.check(s);
       }
       if (told || epoch.damaged.size) {

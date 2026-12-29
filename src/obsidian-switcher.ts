@@ -1,6 +1,7 @@
 // クイックスイッチャー（下の 🔍）の候補に、金庫の項目を混ぜる。候補はメモリの中だけで作り、どこにも保存しない。
 import { Keymap, prepareFuzzySearch, type App, type SuggestModal } from 'obsidian';
 import type { Id, KinkoService, SearchHit } from './core/api.ts';
+import { patch } from './patch.ts';
 import { folderPath, shortName } from './ui/types.ts';
 
 type Marks = [number, number][] | null;
@@ -51,10 +52,6 @@ export function extendSwitcher(
   if (!proto || !describe || typeof proto.getSuggestions !== 'function' || typeof proto.onChooseSuggestion !== 'function')
     return { problem: 'クイックスイッチャーに、候補を足す口がありません', restore: () => undefined };
 
-  const known = ['getSuggestions', 'onChooseSuggestion', 'onClose', describe] as const;
-  const before = new Map<PropertyKey, PropertyDescriptor | undefined>(known.map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)]));
-  const base = { getSuggestions: proto.getSuggestions, choose: proto.onChooseSuggestion, describe: proto[describe]! };
-  const onClose = (proto as unknown as { onClose?(): void }).onClose;
   /** 窓ごとの、いちばん新しい候補。打っている途中に古い答えが遅れて届いても、新しい方を見せる */
   const latest = new WeakMap<object, Promise<Row[]>>();
   const closers = new WeakMap<object, () => void>();
@@ -107,8 +104,9 @@ export function extendSwitcher(
     }
   }
 
-  proto.getSuggestions = function (raw) {
-    const rows = base.getSuggestions.call(this, raw);
+  const undo: (() => void)[] = [];
+  undo.push(patch(proto, 'getSuggestions', (base) => function (this: Switcher, raw) {
+    const rows = base.call(this, raw);
     // このクラスを継いだ、ほかのプラグインの窓には混ぜない
     if (Object.getPrototypeOf(this) !== proto || !Array.isArray(rows) || !on.enabled()) return rows;
     const query = raw.trim();
@@ -118,16 +116,16 @@ export function extendSwitcher(
     if (phase !== 'unlocked' || !query) return rows;
     if (!closers.has(this)) closers.set(this, on.popup(() => this.close()));
     return newest(this, search(this, query).then((hits) => (service.phase() === 'unlocked' ? mix(rows, hits, query) : rows), () => rows));
-  };
-  proto[describe] = function (row) {
+  }));
+  undo.push(patch(proto, describe, (base) => function (this: Switcher, row) {
     if (row?.type === 'kinko-locked') return { title: '金庫の中も探す…', matches: null, icon: 'lucide-lock', label: '解除して表示', sectionStart: true };
-    if (row?.type !== 'kinko') return base.describe.call(this, row);
+    if (row?.type !== 'kinko') return base!.call(this, row);
     const { title, note, match, noteMatches } = row as ItemRow;
     return { title, matches: match?.matches ?? null, note, noteMatches, icon: 'lucide-lock' };
-  };
-  proto.onChooseSuggestion = function (row, ev) {
+  }));
+  undo.push(patch(proto, 'onChooseSuggestion', (base) => function (this: Switcher, row, ev) {
     if (row?.type === 'kinko') return on.open((row as ItemRow).id, !!Keymap.isModEvent(ev));
-    if (row?.type !== 'kinko-locked') return base.choose.call(this, row, ev);
+    if (row?.type !== 'kinko-locked') return base.call(this, row, ev);
     const { query } = row as { query: string };
     void on.unlock().then((ok) => {
       if (!ok) return;
@@ -137,20 +135,18 @@ export function extendSwitcher(
       input.value = query;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-  };
-  (proto as unknown as { onClose(): void }).onClose = function (this: Switcher) {
+  }));
+  undo.push(patch(proto as unknown as { onClose?: (this: Switcher) => void }, 'onClose', (base) => function (this: Switcher) {
     closers.get(this)?.();
     closers.delete(this);
     latest.delete(this);
-    onClose?.call(this);
-  };
+    base?.call(this);
+  }));
 
   return {
     problem: null,
     restore() {
-      for (const [key, d] of before)
-        if (d) Object.defineProperty(proto, key, d);
-        else delete (proto as unknown as Record<PropertyKey, unknown>)[key];
+      for (const f of undo) f();
     },
   };
 }

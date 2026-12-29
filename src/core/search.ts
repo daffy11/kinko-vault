@@ -6,6 +6,7 @@
 //   2. 空白の無い長い語や話し言葉は、手掛かりになる語へ分けて、珍しい語ほど重く数える
 //   3. 打ち間違い・変換ミス。必ず 1 と 2 の後ろに置き、「近い候補」として見せる
 import type { Id, ItemInfo, Range, SearchHit, TagInfo } from './api.ts';
+import { CONTAINER, readFences, secretLines } from './fences.ts';
 import { readingsOf, unvoice, yomiPattern, type YomiPattern } from './yomi.ts';
 import { VARIANTS } from './yomi-data.ts';
 
@@ -224,7 +225,8 @@ export class SearchIndex {
     const d = this.docs.get(id);
     if (this.closed || !d || d.item.revId !== revId) return;
     d.bodyRev = revId;
-    d.raw = text;
+    // 単独の CR も、編集と閲覧では改行になる。同じ行に分けないと、伏せる所を取り違える
+    d.raw = text = text.replace(/\r\n?/g, '\n');
     d.body = fold(text);
     d.tags = tagsIn(text);
   }
@@ -552,7 +554,7 @@ function excerpt(doc: Doc, at: number): string {
   for (let i = doc.body.indexOf('\n'); i >= 0 && i < start; i = doc.body.indexOf('\n', i + 1)) lineNo++;
   const lines = doc.raw.split('\n', lineNo + 1);
   const line = (lines[lineNo] ?? '').trimEnd();
-  if (secretLines(lines)[lineNo]) {
+  if (secretLines(doc.raw)[lineNo]) {
     const label = /^(.*?)[:：]/.exec(line.replace(CONTAINER, ''))?.[1]?.trim();
     return label ? `${label}: ••••••` : '（秘密欄の中）';
   }
@@ -562,46 +564,20 @@ function excerpt(doc: Doc, at: number): string {
   return (from ? '…' : '') + line.slice(from, lo + 100).trim();
 }
 
-/** 引用と箇条書きの記号。この中にも囲みを書ける */
-export const CONTAINER = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*/;
-
-/** ```secret の中の 1 行の、値だけを伏せる。囲みの印と空の行は、そのまま */
-export const coverLine = (line: string): string =>
-  !line.trim() || /^[\s>]*(?:`{3,}|~{3,})/.test(line) ? line : `${/^[^:：]*[:：]\s*/.exec(line)?.[0] ?? CONTAINER.exec(line)?.[0] ?? ''}••••••`;
-/** それぞれの行が、```secret の中かどうか */
-export const secretLines = (lines: string[]): boolean[] => scanFences(lines).inside;
-/** 本文の終わりまで閉じていない囲みを、閉じる 1 行。無ければ null */
-export const closingFence = (lines: string[]): string | null => scanFences(lines).close;
-function scanFences(lines: string[]): { inside: boolean[]; close: string | null } {
-  let fence: string | null = null;
-  let secret = false;
-  let lead = '';
-  const inside = lines.map((line) => {
-    const inside = fence !== null && secret;
-    const m = /^(`{3,}|~{3,})\s*(\S*)/.exec(line.replace(CONTAINER, ''));
-    if (m && fence === null) {
-      fence = m[1]!;
-      secret = m[2]!.toLowerCase() === 'secret';
-      // 箇条書きの印は、続きの行では空白にする
-      lead = (CONTAINER.exec(line)?.[0] ?? '').replace(/[^\s>]/g, ' ');
-    } else if (m && fence !== null && m[1]![0] === fence[0] && m[1]!.length >= fence.length && !m[2]) fence = null;
-    return inside;
-  });
-  return { inside, close: fence === null ? null : lead + fence };
-}
-
 /** 本文の #タグ と、先頭の設定欄の tags。囲みの中は見ない */
 function tagsIn(text: string): string[] {
   if (!text.includes('#') && !text.startsWith('---')) return [];
   const out = new Set<string>();
-  let body = text;
+  const lines = text.split('\n');
+  for (const f of readFences(text).fences) lines.fill('', f.first, f.last + 1);
+  let body = lines.join('\n');
   const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (front) {
-    body = text.slice(front[0].length);
+    body = lines.slice(front[0].split('\n').length - 1).join('\n');
     const m = /^tags?:[ \t]*(.*(?:\r?\n[ \t]*-[ \t]+.*)*)/m.exec(front[1]!);
     for (const t of (m?.[1] ?? '').split(/[\s,[\]"']+/)) if (t && t !== '-') out.add(t.replace(/^#/, ''));
   }
-  body = body.replace(/^(?:\s|>|[-*+]\s)*(`{3,}|~{3,})[\s\S]*?(?:^(?:\s|>)*\1.*$|$(?![\s\S]))/gm, '').replace(/`[^`\n]*`/g, '');
+  body = body.replace(/`[^`\n]*`/g, '');
   for (let at = body.indexOf('#'); at >= 0; at = body.indexOf('#', at + 1)) {
     const name = tagAt(body, at);
     if (name) out.add(name);

@@ -3,6 +3,7 @@
 // 公開されていない部品なので、要る口がそろっている時だけ使う。無ければ理由を返し、金庫は専用の画面で開く。
 // iPhone の Obsidian は、サイドバーを別の web 画面（別の document）へ移す。document や instanceof に頼らず、差し込んだ箱だけで完結させる。
 import type { App, View, WorkspaceLeaf } from 'obsidian';
+import { patch } from './patch.ts';
 import type { TreeHandle } from './ui/tree.ts';
 
 interface ExplorerView extends View {
@@ -57,13 +58,12 @@ export function explorerTree(app: App, folder: () => string, mount: (box: HTMLEl
     const watch = new ResizeObserver(resized);
     watch.observe(box);
     const tree = mount(box, { sort: () => view.sortOrder ?? 'alphabetical', resized });
-    const ownSort = Object.hasOwn(view, 'setSortOrder');
-    const { setSortOrder } = view;
-    if (setSortOrder)
-      view.setSortOrder = function (order) {
-        setSortOrder.call(this, order);
+    const unsort =
+      view.setSortOrder &&
+      patch(view, 'setSortOrder', (base) => function (this: ExplorerView, order) {
+        base!.call(this, order);
         tree.refresh();
-      };
+      });
     const out: Attached = {
       view,
       box,
@@ -71,8 +71,7 @@ export function explorerTree(app: App, folder: () => string, mount: (box: HTMLEl
       release() {
         watch.disconnect();
         tree.destroy();
-        if (setSortOrder && ownSort) view.setSortOrder = setSortOrder;
-        else delete view.setSortOrder;
+        unsort?.();
         for (const el of view.containerEl.querySelectorAll(`.${HIDDEN}`)) el.classList.remove(HIDDEN);
         for (const i of Object.values(view.fileItems ?? {})) i?.el?.classList.remove(HIDDEN);
         view.tree?.infinityScroll?.invalidateAll?.();

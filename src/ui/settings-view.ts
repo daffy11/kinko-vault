@@ -12,11 +12,13 @@ export interface SettingsViewHandle {
 }
 
 const LABELS: Record<Warning['kind'], string> = {
+  'vault-missing': '金庫が見当たらない',
   rollback: '前より古い',
   unreadable: '読めないファイル',
   'incomplete-epoch': '同期の途中',
   'newer-epoch': '新しい世代の鍵',
   'old-epoch-changes': '前の世代の変更',
+  'old-epoch-blind': '確かめられない前の世代',
   'old-epoch-present': '前の世代が残っている',
   'unknown-epoch': '確かめられない世代',
   'two-passwords': 'パスワードが 2 つ',
@@ -232,18 +234,22 @@ export function mountSettingsView(
     );
     const drop = textButton('前の世代を消す', () =>
       act(drop, out, '', async () => {
-        const pending = service.warnings().find((w) => w.kind === 'old-epoch-changes')?.count ?? 0;
+        const told = service.warnings();
+        const pending = told.find((w) => w.kind === 'old-epoch-changes')?.count ?? 0;
+        const blind = told.find((w) => w.kind === 'old-epoch-blind')?.count ?? 0;
         const ok = await modal.confirm({
           title: pending ? '取り込んでいない変更ごと消す' : '前の世代を消す',
           message: pending
             ? `前の世代に、取り込んでいない変更が ${pending} 件あります。消すと、その変更は失われます。`
-            : '前の世代のファイルを全部消します。前の世代にだけあった、ごみ箱と版の履歴も無くなります。',
+            : blind
+              ? `前の世代のうち ${blind} 個は、取り込んでいない変更があるかを確かめられません。あれば、消すと失われます。`
+              : '前の世代のファイルを全部消します。前の世代にだけあった、ごみ箱と版の履歴も無くなります。',
           warning: '新しいパスワードで開いていない端末があれば、先にその端末で開いてください。この操作は取り消せません。',
           confirmLabel: '消す',
           danger: true,
         });
         if (!ok) return '';
-        await service.removeOldEpochs({ discard: pending > 0 });
+        await service.removeOldEpochs({ discard: pending + blind > 0 });
         return '前の世代を消しました。';
       }),
     );

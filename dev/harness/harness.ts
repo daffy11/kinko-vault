@@ -284,8 +284,9 @@ async function boot(): Promise<void> {
       source.querySelector<HTMLElement>('.cm-content')!.style.cssText += ';width:100%;flex:0 0 100% !important';
       return made;
     },
-    async exportFile(name: string, mime: string, data: Uint8Array): Promise<void> {
+    async exportFile(name: string, mime: string, data: Uint8Array): Promise<boolean> {
       lastExport = { name, mime, size: data.byteLength };
+      return true;
     },
     openExternal(url: string): void {
       lastExternalUrl = url;

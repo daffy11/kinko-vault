@@ -48,6 +48,8 @@ async function run(name) {
   };
   page.setDefaultTimeout(8000);
   await page.goto(url);
+  // 途中の試験が、窓を開く関数を差し替える
+  await page.evaluate(() => void (globalThis.realOpen = window.open.bind(window)));
 
   await step('読み込みと、金庫の画面を開く', () =>
     page.evaluate(async () => {
@@ -1189,6 +1191,335 @@ async function run(name) {
     assert.equal(await page.evaluate(() => /kensaku|himitsu/i.exec(document.documentElement.outerHTML + held.map((e) => `${e.value ?? ''} ${e.textContent}`).join())?.[0]), undefined, 'ロックの後に、語か中身が残った');
     assert.doesNotMatch(await kept(), /kensaku|himitsu/i);
     await page.evaluate(() => plugin.onunload());
+  });
+  /** 新しい金庫で始める。中の関数は、下の 2 つの試験で使う */
+  const begin = (data = {}) =>
+    page.evaluate(async (data) => {
+      Object.assign(Platform, { isMobile: false, isPhone: false });
+      document.body.replaceChildren();
+      notices.length = 0;
+      globalThis.app = new FakeApp();
+      await app.addBuiltIns();
+      globalThis.plugin = new KinkoPlugin(app);
+      plugin.data = data;
+      await plugin.onload();
+      globalThis.PW = 'correct horse battery staple';
+      await plugin.service.create(PW);
+      globalThis.wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      globalThis.until = async (f, why = String(f)) => { for (let i = 0; i < 400; i++) { if (await f()) return; await wait(20); } throw new Error('待っても成り立たない: ' + why); };
+      globalThis.make = (name, text) => plugin.service.createFile(null, name, null, new TextEncoder().encode(text));
+      globalThis.view = () => app.active.view.contentEl;
+      globalThis.ui = () => app.active.view.pane.ui;
+      globalThis.doc = () => { const c = view().querySelector('.cm-content'); return (c.cmTile ?? c.cmView).root?.view ?? c.cmView.view; };
+      globalThis.edit = async (id) => { await plugin.openItem(id, { edit: true }); await until(() => view().querySelector('.cm-content'), '編集欄が出る'); };
+      globalThis.type = (text) => doc().dispatch({ changes: { from: doc().state.doc.length, insert: text }, userEvent: 'input' });
+      // 別の端末で変えた時に、増えるファイル
+      globalThis.elsewhere = async (change) => {
+        const other = new FakeApp();
+        other.adapter.files = new Map(app.adapter.files);
+        other.adapter.dirs = new Set(app.adapter.dirs);
+        const p = new KinkoPlugin(other);
+        await p.onload();
+        await p.service.unlock(PW);
+        await change(p.service);
+        for (const d of other.adapter.dirs) app.adapter.dirs.add(d);
+        const made = [...other.adapter.files].filter(([k]) => !app.adapter.files.has(k));
+        p.onunload();
+        return { meta: made.filter(([k]) => k.includes('/meta/')), data: made.filter(([k]) => !k.includes('/meta/')) };
+      };
+      globalThis.arrive = async (files) => { for (const [k, v] of files) app.adapter.files.set(k, v); await plugin.service.refresh(); };
+      globalThis.every = async (id) => Promise.all(plugin.service.revisions(id).filter((r) => r.head).map((r) => plugin.service.readText(id, r.revId)));
+    }, data);
+  await step('別の端末の版が、半端に届いた時・書いている途中に届いた時も、固まらず、書いた文も届いた文も失わない', async () => {
+    await begin();
+    const out = await page.evaluate(async () => {
+      const out = {};
+      const write = (id, text) => (s) => s.write(id, s.item(id).revId, new TextEncoder().encode(text));
+      const label = () => view().querySelector('.kinko-save').textContent;
+      const band = () => [...view().querySelectorAll('.kinko-notice:not([hidden]) button')].find((b) => b.textContent === '読み直す');
+      // 記録だけが先に届く: いまの本文を見せ続け、内容が届いたら自分で読む
+      const a = await make('A.md', '元の文');
+      await edit(a);
+      const first = await elsewhere(write(a, '届いた文'));
+      await arrive(first.meta);
+      await wait(50);
+      out.half = [doc().state.doc.toString(), label(), view().querySelector('.kinko-empty:not([hidden])')?.textContent ?? ''];
+      await arrive(first.data);
+      await until(() => doc().state.doc.toString() === '届いた文');
+      await until(() => label() === '保存済み');
+      // 書きかけがある時に「読み直す」を押しても、まだ届いていなければ、書いた文が残る
+      const b = await make('B.md', '元の文');
+      await edit(b);
+      const second = await elsewhere(write(b, '別の端末'));
+      type(' 書きかけ');
+      await arrive(second.meta);
+      await until(band);
+      band().click();
+      await wait(100);
+      out.kept = doc().state.doc.toString();
+      await ui().flush();
+      await arrive(second.data);
+      out.both = (await every(b)).sort();
+      // 開いた時に届いていなかったノートは、届いたら自分で開く
+      const late = await elsewhere(async (s) => { out.id = await s.createFile(null, 'C.md', null, new TextEncoder().encode('遅れて届く')); });
+      const c = out.id;
+      delete out.id;
+      await arrive(late.meta);
+      await plugin.openItem(c);
+      await until(() => /同期を待っています/.test(view().textContent));
+      await arrive(late.data);
+      await until(() => /遅れて届く/.test(view().textContent));
+      // 別の端末の版が届いた後の「元に戻す」は、自分の変更だけを戻す
+      const d = await make('D.md', '1 行目\n');
+      await edit(d);
+      type('自分の行\n');
+      await ui().flush();
+      await arrive(Object.values(await elsewhere(write(d, '1 行目\n自分の行\n別の端末の行\n'))).flat());
+      await until(() => /別の端末の行/.test(doc().state.doc.toString()));
+      doc().focus();
+      out.typed = d;
+      return out;
+    });
+    await page.keyboard.press('ControlOrMeta+z');
+    out.undone = await page.evaluate(() => doc().state.doc.toString());
+    // 閲覧で切り替えたチェックは、編集で元に戻せる
+    await page.evaluate(async () => {
+      const e = await make('E.md', '- [ ] 用事\n');
+      await edit(e);
+      ui().commands()['toggle-mode']();
+      view().querySelector('.kinko-check').click();
+      ui().commands()['toggle-mode']();
+      await ui().flush();
+      doc().focus();
+    });
+    const box = () => page.evaluate(() => doc().state.doc.toString());
+    out.checked = await box();
+    await page.keyboard.press('ControlOrMeta+z');
+    out.unchecked = await box();
+    delete out.typed;
+    assert.deepEqual(out, {
+      half: ['元の文', '新しい版の同期待ち', ''],
+      kept: '元の文 書きかけ',
+      both: ['元の文 書きかけ', '別の端末'],
+      undone: '1 行目\n別の端末の行\n',
+      checked: '- [x] 用事\n',
+      unchecked: '- [ ] 用事\n',
+    });
+    // 名前の大文字と小文字だけの変更で、番号を付けない。全部の置き換えは、伏せた値を変えない
+    const names = await page.evaluate(async () => {
+      const id = await make('github.md', '2024 の予定\n\n```secret\nPW: x2024y\n```\n');
+      await edit(id);
+      const title = view().querySelector('.kinko-title');
+      title.focus();
+      title.textContent = 'GitHub';
+      title.blur();
+      await until(() => plugin.service.item(id).name !== 'github.md');
+      doc().focus();
+      doc().contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', code: 'KeyH', keyCode: 72, ctrlKey: true, bubbles: true, cancelable: true }));
+      const bar = view().querySelector('.cm-search');
+      if (!bar) return [plugin.service.item(id).name, null];
+      for (const [n, v] of [['search', '2024'], ['replace', '2025']]) {
+        bar.querySelector(`[name=${n}]`).value = v;
+        bar.querySelector(`[name=${n}]`).dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      bar.querySelector('[name=replaceAll]').click();
+      return [plugin.service.item(id).name, doc().state.doc.toString(), /置き換えていません/.test(notices.at(-1))];
+    });
+    assert.equal(names[0], 'GitHub.md');
+    if (names[1] !== null) assert.deepEqual(names.slice(1), ['2025 の予定\n\n```secret\nPW: x2024y\n```\n', true]);
+    await page.evaluate(async () => { await plugin.lock(true); plugin.onunload(); });
+  });
+  await step('細かな所: 検索の語の写し・時計の止まった端末・途中でやめた解除・外した後の窓・フォルダーの引っ越し・別の窓', async () => {
+    await begin({ idleMinutes: 5, hideSeconds: 3600, folder: '私用/Kinko' });
+    const out = await page.evaluate(async () => {
+      const out = {};
+      const { sent, ipcRenderer } = window.electron;
+      const shot = () => { sent.length = 0; ipcRenderer.send('startup-snapshot-save', { html: 'x' }, false); return sent.length; };
+      const search = app.leaves.map((l) => l.view).find((v) => v.getViewType() === 'search');
+      search.type('PLAINQUERY');
+      await wait(100);
+      await plugin.lock();
+      out.query = [search.input.value, shot()];
+      search.type('');
+      await wait(100);
+      out.empty = shot();
+      const submit = () => { const i = document.querySelector('.modal input'); i.value = PW; document.querySelector('.modal form').requestSubmit(); };
+      // 計算の途中で閉じたら、後から開かない
+      const close = Modal.prototype.open;
+      let modal;
+      Modal.prototype.open = function () { modal = this; return close.call(this); };
+      const asked = plugin.unlock();
+      Modal.prototype.open = close;
+      const phases = [];
+      const stop = plugin.service.on((ev) => ev.type === 'phase' && phases.push(ev.phase));
+      submit();
+      await wait(10);
+      modal.close();
+      out.answer = await asked;
+      await until(() => phases.length === 2, '開いて、すぐ閉じる');
+      stop();
+      out.phase = plugin.service.phase();
+      const again = plugin.unlock();
+      submit();
+      out.again = await again;
+      // 見張りの時計が止まっていた間に、操作しない時間を過ぎたら、触れた時にロックする
+      const { now } = Date;
+      Date.now = () => now() + 8 * 3600_000;
+      document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await until(() => plugin.service.phase() === 'locked');
+      Date.now = now;
+      const back = plugin.unlock();
+      submit();
+      await back;
+      // 親フォルダーの名前を変えたら、設定が付いていき、開いたまま同じ金庫に書ける
+      const id = await make('A.md', 'PLAIN 引っ越しの前');
+      const a = app.adapter;
+      const moved = (s) => (s === '私用' || s.startsWith('私用/') ? '個人' + s.slice(2) : s);
+      a.files = new Map([...a.files].map(([k, v]) => [moved(k), v]));
+      a.dirs = new Set([...a.dirs].map(moved));
+      app.vault.trigger('rename', { path: '個人', children: [] }, '私用');
+      await plugin.service.write(id, plugin.service.item(id).revId, new TextEncoder().encode('PLAIN 引っ越しの後'));
+      await plugin.service.refresh();
+      out.moved = [plugin.settings.folder, plugin.data?.folder ?? null, plugin.service.items().length, plugin.service.warnings().length, [...a.files.keys()].some((k) => k.startsWith('私用')), [...app.store.keys()].filter((k) => k.includes('kinko-vault:') && app.store.get(k) !== 'null').map((k) => k.slice(k.indexOf('kinko-vault:')))];
+      // 金庫が丸ごと消えたら、同じ場所に作り直さず、知らせる。戻れば続けられる
+      const kept = [new Map(a.files), new Set(a.dirs)];
+      a.files.clear();
+      for (const d of [...a.dirs]) if (d.startsWith('個人')) a.dirs.delete(d);
+      const save = () => make('B.md', 'x').then(() => 'ok', () => 'だめ');
+      out.gone = [await save(), a.files.size];
+      await plugin.service.refresh();
+      out.gone.push(await save(), a.files.size, plugin.service.warnings().map((w) => w.kind).join());
+      [a.files, a.dirs] = kept;
+      await plugin.service.refresh();
+      out.gone.push(await save(), plugin.service.warnings().length);
+      // Obsidian の外で移され、設定を直した時も、保存できずに残した書きかけと「前に見た版」を引き継ぐ
+      await plugin.service.stash({ id, baseRevId: plugin.service.item(id).revId }, new TextEncoder().encode('PLAIN 残した書きかけ'));
+      plugin.service.lock();
+      const later = (s) => (s === '個人' || s.startsWith('個人/') ? '別の所' + s.slice(2) : s);
+      a.files = new Map([...a.files].map(([k, v]) => [later(k), v]));
+      a.dirs = new Set([...a.dirs].map(later));
+      out.changed = await plugin.changeFolder('別の所/Kinko');
+      const third = plugin.unlock();
+      submit();
+      await third;
+      await until(() => plugin.service.localData.drafts?.length === 0, '書きかけを保存する');
+      out.draft = await plugin.service.readText(id);
+      await plugin.service.write(id, plugin.service.item(id).revId, new TextEncoder().encode('PLAIN 引っ越しの後'));
+      return out;
+    });
+    assert.deepEqual(out, {
+      query: ['PLAINQUERY', 0],
+      empty: 1,
+      answer: false,
+      phase: 'locked',
+      again: true,
+      moved: ['個人/Kinko', '個人/Kinko', 1, 0, false, ['kinko-vault:個人/Kinko']],
+      gone: ['だめ', 0, 'だめ', 0, 'vault-missing', 'ok', 0],
+      changed: true,
+      draft: 'PLAIN 残した書きかけ',
+    });
+    const more = await page.evaluate(async () => {
+      const out = {};
+      const leaf = (type) => app.leaves.find((l) => l.view.getViewType() === type);
+      notices.length = 0;
+      // 読めない物が混ざっても、残りを入れて、飛ばした名前を知らせる
+      const folder = new File([], '書類');
+      folder.arrayBuffer = async () => { throw new DOMException('could not be found', 'NotFoundError'); };
+      await plugin.actions.takeFiles(null, [new File(['1'], '1.txt'), folder, new File(['3'], '3.txt')]);
+      out.take = [plugin.service.items().filter((i) => /^[13]\.txt$/.test(i.name)).length, /書類/.test(notices.at(-1))];
+      // 共有の画面でやめた時は、書き出したと言わない
+      notices.length = 0;
+      Object.assign(Platform, { isMobile: true });
+      Object.assign(navigator, {});
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async () => { throw new DOMException('cancel', 'AbortError'); } });
+      const a = plugin.service.items().find((i) => i.name === 'A.md').id;
+      plugin.exportItem(a);
+      await until(() => document.querySelector('.modal'));
+      [...document.querySelectorAll('.modal button')].find((b) => b.textContent === '平文のまま書き出す').click();
+      await wait(200);
+      Object.assign(Platform, { isMobile: false });
+      out.share = [...notices];
+      // 項目のタブで新しいノートを作っても、「戻る」で元の項目に戻れる
+      await plugin.openItem(a, { newTab: true });
+      const item = leaf('kinko-item');
+      app.active = item;
+      const steps = [];
+      const { setState } = item.view;
+      item.view.setState = async function (s, r) { await setState.call(this, s, r); steps.push(!!r.history); };
+      await plugin.newNote(null);
+      out.history = steps;
+      // 一覧の画面で開いているノートを、サイドバーから捨てたら、画面も閉じる
+      await plugin.openVault();
+      const vault = leaf('kinko-vault').view;
+      vault.ui.open(a);
+      await until(() => /引っ越しの後/.test(vault.contentEl.textContent));
+      await plugin.service.remove(a);
+      await until(() => !/引っ越しの後/.test(vault.contentEl.textContent));
+      // ほかのプラグインが後から重ねた差し替えを、外す時に消さない
+      const proto = app.switcher.QuickSwitcherModal.prototype;
+      const find = leaf('search').view;
+      let n = 0;
+      const { getSuggestions } = proto;
+      const { getState } = find;
+      proto.getSuggestions = function (q) { n++; return getSuggestions.call(this, q); };
+      find.getState = function () { n++; return getState.call(this); };
+      plugin.reattach();
+      proto.getSuggestions.call({ app, limit: 5 }, 'x');
+      find.getState();
+      out.others = n;
+      return out;
+    });
+    assert.deepEqual(more, { take: [2, true], share: [], history: [true], others: 2 });
+    // 別の窓に出したタブでは、題への貼り付けも、検索の候補も、その窓に効く
+    await page.evaluate(async () => {
+      const id = await make('窓.md', 'x');
+      app.active = null;
+      await plugin.openItem(id, { newTab: true, edit: true });
+      const plain = document.createElement('div');
+      plain.contentEditable = 'true';
+      plain.id = 'plain';
+      plain.textContent = '普段のノート';
+      document.body.prepend(plain);
+      plain.focus();
+      getSelection().selectAllChildren(plain);
+      getSelection().collapseToEnd();
+    });
+    const [pop] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate(() => {
+        globalThis.pop = realOpen('about:blank', '_blank', 'width=800,height=600');
+        pop.document.body.append(app.active.view.containerEl);
+      }),
+    ]);
+    await pop.bringToFront();
+    await pop.click('.kinko-title');
+    const pasted = await page.evaluate(() => {
+      const title = pop.document.querySelector('.kinko-title');
+      const data = new DataTransfer();
+      data.setData('text/plain', 'PLAINTITLE');
+      const e = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+      if (!e.clipboardData?.getData('text/plain')) Object.defineProperty(e, 'clipboardData', { value: data });
+      title.dispatchEvent(e);
+      return [title.textContent.includes('PLAINTITLE'), document.querySelector('#plain').textContent];
+    });
+    assert.deepEqual(pasted, [true, '普段のノート']);
+    await pop.close();
+    // 解除の窓を出したまま外しても、窓も鍵も残らない
+    const left = await page.evaluate(async () => {
+      await plugin.lock(true);
+      void plugin.unlock();
+      document.querySelector('.modal input').value = PW;
+      document.querySelector('.modal form').requestSubmit();
+      await wait(10);
+      const seen = [];
+      plugin.service.on((ev) => ev.type === 'phase' && seen.push(ev.phase));
+      app.disable(plugin);
+      const shown = !!document.querySelector('.modal');
+      await until(() => seen.length === 2 || seen.at(-1) === 'locked', '開いても、すぐ閉じる');
+      return [shown, plugin.service.phase()];
+    });
+    assert.deepEqual(left, [false, 'locked']);
   });
   await step('エラーの記録と、外への通信が無い', () => {
     assert.deepEqual(problems, []);

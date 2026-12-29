@@ -7,6 +7,7 @@
 // 端末のキャッシュ（<Vault>/page-snapshots/）へ平文で保存する。戻る操作の途中に見せる絵と、タブの一覧に使われる。
 // 金庫の画面は写させず、前の版が残した写しも消す。
 import { Platform, type App, type WorkspaceLeaf } from 'obsidian';
+import { patch } from './patch.ts';
 
 interface Snapshots {
   snapshotTab(leaf: WorkspaceLeaf, ...rest: unknown[]): unknown;
@@ -77,16 +78,16 @@ function guardTabs(app: App): SnapshotGuard {
   if (!shots || typeof shots.snapshotTab !== 'function' || typeof shots.take !== 'function' || typeof shots.dropTabSnapshot !== 'function')
     return { problem: 'この版の Obsidian では、タブの切り替えの時に撮られる画面の写しを止められません。解除したままタブを切り替えると、見えていた内容が、この端末のキャッシュに残ることがあります。', ...none };
 
-  const { snapshotTab, take } = shots;
-  const own = (['snapshotTab', 'take'] as const).map((k) => [k, Object.getOwnPropertyDescriptor(shots, k)] as const);
-  shots.snapshotTab = function (leaf, ...rest) {
-    if (!ours(leaf)) return snapshotTab.call(this, leaf, ...rest);
-    this.dropTabSnapshot(leaf);
-    return null;
-  };
-  shots.take = function (leaf) {
-    return ours(leaf) ? null : take.call(this, leaf);
-  };
+  const undo = [
+    patch(shots, 'snapshotTab', (base) => function (this: Snapshots, leaf, ...rest) {
+      if (!ours(leaf)) return base.call(this, leaf, ...rest);
+      this.dropTabSnapshot(leaf);
+      return null;
+    }),
+    patch(shots, 'take', (base) => function (this: Snapshots, leaf) {
+      return ours(leaf) ? null : base.call(this, leaf);
+    }),
+  ];
   return {
     problem: null,
     forget() {
@@ -97,9 +98,7 @@ function guardTabs(app: App): SnapshotGuard {
       });
     },
     restore() {
-      for (const [k, d] of own)
-        if (d) Object.defineProperty(shots, k, d);
-        else delete (shots as Partial<Snapshots>)[k];
+      for (const f of undo) f();
     },
   };
 }

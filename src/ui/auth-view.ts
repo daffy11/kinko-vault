@@ -4,6 +4,8 @@ import { newPasswordFields, passwordField } from './password-fields.ts';
 import { clearEl, el, getErrorMessage, icon, lockNote, textButton } from './types.ts';
 
 export interface AuthViewHandle {
+  /** 鍵の計算の途中でやめた。開き終わっても、すぐロックする */
+  cancel(): void;
   destroy(): void;
 }
 
@@ -18,6 +20,7 @@ export function mountAuthView(
 ): AuthViewHandle {
   clearEl(container);
   let destroyed = false;
+  let cancelled = false;
   const startGen = getGeneration();
   const isStale = (): boolean => destroyed || getGeneration() !== startGen;
 
@@ -80,6 +83,7 @@ export function mountAuthView(
       status.busy('鍵を計算しています…');
       try {
         await service.unlock(value);
+        if (cancelled) service.lock();
       } catch (err) {
         if (isStale()) return;
         status.error(getErrorMessage(err, '開けませんでした。'));
@@ -135,6 +139,7 @@ export function mountAuthView(
       status.busy('鍵と金庫を作っています…');
       try {
         await service.create(value);
+        if (cancelled) service.lock();
       } catch (err) {
         if (!isStale()) status.error(getErrorMessage(err, '作れませんでした。'));
       } finally {
@@ -145,6 +150,7 @@ export function mountAuthView(
   }
 
   return {
+    cancel: () => void (cancelled = true),
     destroy() {
       destroyed = true;
       clearEl(container);

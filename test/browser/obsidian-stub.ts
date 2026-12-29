@@ -149,6 +149,9 @@ export class FakeApp {
   }
   leaves: WorkspaceLeaf[] = [];
   active: WorkspaceLeaf | null = null;
+  private static count = 0;
+  /** 本物と同じく、ブラウザーの localStorage に「Vault の番号-名前」で置く */
+  appId = `fake${FakeApp.count++}`;
   store = new Map<string, string>();
   scope = {};
   setting = { closed: 0, close: () => void this.setting.closed++ };
@@ -187,7 +190,11 @@ export class FakeApp {
     return JSON.parse(this.store.get(k) ?? 'null');
   }
   saveLocalStorage(k: string, v: unknown): void {
-    this.store.set(k, JSON.stringify(v));
+    const text = v ? JSON.stringify(v) : null;
+    if (text) this.store.set(k, text);
+    else this.store.delete(k);
+    if (text) localStorage.setItem(`${this.appId}-${k}`, text);
+    else localStorage.removeItem(`${this.appId}-${k}`);
   }
   /** ファイル一覧・標準の検索・クイックスイッチャー・画面の写しを、本体 1.16 と同じ口の形で足す */
   async addBuiltIns(): Promise<void> {

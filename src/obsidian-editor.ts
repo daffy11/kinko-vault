@@ -5,12 +5,13 @@
 //    金庫の中の物へ向け直す。ファイルを作る・書く口は塞ぐ。
 // 2. 使う前に、向け直しに要る口が全部そろっているかを確かめる。1 つでも無ければ理由を返し、
 //    画面側は自前の編集欄（src/ui/own-editor.ts）に切り替える。
+import { Transaction as Change } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import MarkdownIt from 'markdown-it';
 import { Component, EditorSuggest, MarkdownPreviewRenderer, MarkdownPreviewView, Platform, type App, type Editor, type EditorPosition, type EditorSuggestContext, type EditorSuggestTriggerInfo, type Plugin } from 'obsidian';
 import type { EditorOptions, MenuEntry, NoteEditor } from './core/api.ts';
 import { editorFind, findMarks } from './ui/find-marks.ts';
-import { putText, secretCards } from './ui/secret-cards.ts';
+import { putText, secretCards, swapText } from './ui/secret-cards.ts';
 import { forgetTyping } from './ui/types.ts';
 
 interface CmView {
@@ -335,7 +336,7 @@ export function unsafeToRender(text: string): boolean {
   if (/^---\r?\n/.test(text) || REMOTE_IMAGE.test(text) || HTML.test(text) || remoteImage(text)) return true;
   if (/!\[(?!\[)/.test(text) && REMOTE_REF.test(text)) return true;
   const known = (MarkdownPreviewRenderer as unknown as { codeBlockPostProcessors?: object }).codeBlockPostProcessors;
-  for (const m of text.matchAll(/^[ \t>*+\-\d.)]*(?:`{3,}|~{3,})[ \t]*([^\s`~{]+)/gm)) {
+  for (const m of text.matchAll(/^(?:[^\S\n]|[>*+\-\d.)])*(?:`{3,}|~{3,})[^\S\n]*([^\s`~{]+)/gm)) {
     const lang = m[1]!;
     if (lang !== 'secret' && (!known || lang === 'query' || Object.hasOwn(known, lang) || Object.hasOwn(known, lang.toLowerCase()))) return true;
   }
@@ -392,7 +393,7 @@ export function obsidianEditor(plugin: Plugin, menu: (ev: MouseEvent, entries: M
       override async onContextMenu(ev: MouseEvent): Promise<void> {
         if (Platform.isMobile) return; // スマホは、端末の選択のメニューに任せる
         ev.preventDefault();
-        menu(ev, contextEntries(this.editor, () => insertSecret()));
+        menu(ev, contextEntries(this.editor, this.cm.contentDOM.ownerDocument, () => insertSecret()));
       }
     }
 
@@ -500,9 +501,10 @@ export function obsidianEditor(plugin: Plugin, menu: (ev: MouseEvent, entries: M
     return {
       slot,
       getText: () => ed.get(),
-      setText(text) {
+      setText(text, own = false) {
+        // 本体の set は、記号の表示へ切り替える前に本文を入れるので、外部を読む本文がそのまま整えられてしまう
         quiet = true;
-        ed.set(text, false);
+        swapText(ed.cm as unknown as EditorView, text, own);
         quiet = false;
       },
       focus: () => ed.focus(),
@@ -540,7 +542,7 @@ function guardTyping(ed: EditMode): void {
   cm.dispatchTransactions = (trs, view) => {
     const last = trs[trs.length - 1];
     if (!ed.sourceMode && last && trs.some((t) => t.docChanged) && unsafeToRender(last.newDoc.toString())) {
-      const again = trs.map((t) => ({ changes: t.changes, selection: t.selection, scrollIntoView: t.scrollIntoView, userEvent: 'input' }));
+      const again = trs.map((t) => ({ changes: t.changes, selection: t.selection, scrollIntoView: t.scrollIntoView, annotations: Change.addToHistory.of((t as unknown as Change).annotation(Change.addToHistory) !== false), userEvent: 'input' }));
       ed.toggleSource();
       if (!ed.sourceMode) throw new Error('記号の表示に切り替えられません');
       for (const spec of again) cm.dispatch(spec);
@@ -551,11 +553,12 @@ function guardTyping(ed: EditMode): void {
   };
 }
 
-function contextEntries(editor: Editor, insertSecret: () => void): MenuEntry[] {
+/** doc は、編集欄のある窓。別の窓に出したタブでは、本体の窓の document に頼むと、そちらの文字に効いてしまう */
+function contextEntries(editor: Editor, doc: Document, insertSecret: () => void): MenuEntry[] {
   const has = editor.somethingSelected();
   const copy = (cut: boolean) => () => {
     editor.focus();
-    document.execCommand(cut ? 'cut' : 'copy');
+    doc.execCommand(cut ? 'cut' : 'copy');
   };
   const wrap = (mark: string) => () => {
     editor.replaceSelection(mark + editor.getSelection() + mark);
@@ -567,7 +570,7 @@ function contextEntries(editor: Editor, insertSecret: () => void): MenuEntry[] {
     {
       title: '貼り付け',
       icon: 'clipboard-paste',
-      run: () => void navigator.clipboard.readText().then((t) => (editor.replaceSelection(t), editor.focus()), () => undefined),
+      run: () => void (doc.defaultView ?? window).navigator.clipboard.readText().then((t) => (editor.replaceSelection(t), editor.focus()), () => undefined),
     },
     'line',
     { title: '太字', icon: 'bold', disabled: !has, run: wrap('**') },

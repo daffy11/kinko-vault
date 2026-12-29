@@ -1,5 +1,6 @@
 // 標準の検索の画面に、金庫の結果を足す。索引も結果もメモリの中だけで、Obsidian の索引には入れない。
 import type { App, View, WorkspaceLeaf } from 'obsidian';
+import { patch } from './patch.ts';
 import type { SearchSection } from './ui/search-section.ts';
 
 interface SearchView extends View {
@@ -14,12 +15,15 @@ interface Attached {
   view: SearchView;
   box: HTMLElement;
   section: SearchSection;
+  secret(): boolean;
   release(): void;
 }
 export interface GlobalSearch {
   sync(): void;
   /** 背面へ回った時に、結果を隠す */
   cover(on: boolean): void;
+  /** 解除中に打った語が、ロックした後も欄に残っているか */
+  secret(): boolean;
   problem(): string | null;
   destroy(): void;
 }
@@ -42,40 +46,37 @@ export function extendSearch(app: App, unlocked: () => boolean, mount: (box: HTM
      * ロックの後に 1 文字だけ消した物も同じなので、欄が空になるまで続ける。
      */
     let secret = false;
-    const emptyResults = dom.emptyResults;
-    const requestSaveSearch = view.requestSaveSearch!;
-    const ownState = Object.getOwnPropertyDescriptor(view, 'getState');
-    const { getState } = view;
-    // 新しい語で探し始める時に、本体が必ず呼ぶ
-    dom.emptyResults = function () {
-      emptyResults.call(this);
-      secret = !!value().trim() && (secret || unlocked());
-      // 解除の前に打った分の、待っている保存が、いまの語を残さないようにする
-      if (secret) requestSaveSearch.cancel?.();
-      box.parentElement?.classList.toggle('kinko-secret-query', secret);
-      section.search(value());
-    };
-    view.requestSaveSearch = () => {
-      if (!secret) requestSaveSearch.call(view);
-    };
-    view.getState = function () {
-      const state = getState.call(this);
-      return secret ? { ...state, query: '' } : state;
-    };
+    const pending = view.requestSaveSearch!;
+    const undo = [
+      // 新しい語で探し始める時に、本体が必ず呼ぶ
+      patch(dom, 'emptyResults', (base) => function (this: typeof dom) {
+        base.call(this);
+        secret = !!value().trim() && (secret || unlocked());
+        // 解除の前に打った分の、待っている保存が、いまの語を残さないようにする
+        if (secret) pending.cancel?.();
+        box.parentElement?.classList.toggle('kinko-secret-query', secret);
+        section.search(value());
+      }),
+      patch(view, 'requestSaveSearch', (base) => () => {
+        if (!secret) base!.call(view);
+      }),
+      patch(view, 'getState', (base) => function (this: SearchView) {
+        const state = base.call(this);
+        return secret ? { ...state, query: '' } : state;
+      }),
+    ];
     if (value()) section.search(value());
     attached.set(leaf, {
       view,
       box,
       section,
+      secret: () => secret,
       release() {
         // 差し込みを外すと、本体がこの語を保存してしまう。スマホでは、しまってあるサイドバーは画面から外れているが、語は残っている
         if (secret) view.setQuery!('');
         box.parentElement?.classList.remove('kinko-secret-query', 'kinko-covered');
         section.destroy();
-        dom.emptyResults = emptyResults;
-        view.requestSaveSearch = requestSaveSearch;
-        if (ownState) Object.defineProperty(view, 'getState', ownState);
-        else delete (view as { getState?: unknown }).getState;
+        for (const f of undo) f();
       },
     });
   }
@@ -97,6 +98,7 @@ export function extendSearch(app: App, unlocked: () => boolean, mount: (box: HTM
     cover(on) {
       for (const a of attached.values()) a.box.parentElement?.classList.toggle('kinko-covered', on);
     },
+    secret: () => [...attached.values()].some((a) => a.secret()),
     problem: () => reason,
     destroy() {
       for (const a of attached.values()) a.release();

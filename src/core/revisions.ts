@@ -39,8 +39,15 @@ export function mergeVv(vs: VersionVector[]): VersionVector {
 }
 export const supersedes = (a: Revision, b: Revision): boolean => covers(a.vv, b.vv) && !covers(b.vv, a.vv);
 
+/** どの版にも置き換えられていない版。先端は少ないので、残っている先端とだけ比べる */
 export function headsOf(revs: Revision[]): Revision[] {
-  return revs.filter((r) => !revs.some((o) => o !== r && supersedes(o, r)));
+  let heads: Revision[] = [];
+  for (const r of revs) {
+    if (heads.some((h) => supersedes(h, r))) continue;
+    heads = heads.filter((h) => !supersedes(r, h));
+    heads.push(r);
+  }
+  return heads;
 }
 
 const sameState = (a: Revision, b: Revision): boolean =>

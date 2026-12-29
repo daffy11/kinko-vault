@@ -521,7 +521,7 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
   input.addEventListener('blur', () => {
     if (!suggesting || query.trim()) return;
     window.setTimeout(() => {
-      if (isStale() || document.activeElement === input || !suggesting) return;
+      if (isStale() || input.ownerDocument.activeElement === input || !suggesting) return;
       suggesting = false;
       render();
     }, 120);
@@ -550,12 +550,12 @@ export function mountSidebar(container: HTMLElement, service: KinkoService, host
   // 候補を押した時に検索欄の焦点を外さない。外れると、押し終わる前に並びが変わる
   for (const area of [list, strip])
     area.addEventListener('mousedown', (e) => {
-      if (document.activeElement === input) e.preventDefault();
+      if (input.ownerDocument.activeElement === input) e.preventDefault();
     });
   list.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const all = [...list.querySelectorAll<HTMLElement>('.kinko-hit-main, button.kinko-row-main, .kinko-trash-row')];
-    const at = all.indexOf(document.activeElement as HTMLElement);
+    const at = all.indexOf(input.ownerDocument.activeElement as HTMLElement);
     if (at < 0) return;
     e.preventDefault();
     if (e.key === 'ArrowUp' && at === 0) input.focus();

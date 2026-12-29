@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import type { Id, ItemInfo, KinkoHost, KinkoService } from '../core/api.ts';
-import { coverLine, secretLines, tagAt } from '../core/search.ts';
+import { coverLine, readFences, secretLines } from '../core/fences.ts';
+import { tagAt } from '../core/search.ts';
 import { otpCode, otpLeft, parseOtp, type Otp } from '../core/otp.ts';
 import { splitRow } from '../core/secrets.ts';
 import { secretText } from './find-read.ts';
@@ -204,8 +205,8 @@ export function mountMarkdownPreview(
     const find = vaultNames(service.items(), on.near());
 
     const prose = el('div', 'kinko-prose markdown-rendered');
-    // markdown-it (html: false) の出力だけを innerHTML へ入れる
-    prose.innerHTML = md.render(markdownText);
+    // markdown-it (html: false) の出力だけを innerHTML へ入れる。```secret の欄は、編集や検索と同じ読み方にそろえてから描く
+    prose.innerHTML = md.render(readFences(markdownText).text);
 
     // 1. ```secret``` ブロックを伏せ字カードへ置き換える
     const secretCodes = prose.querySelectorAll('pre > code[class~="language-secret" i]');
@@ -368,6 +369,7 @@ export function renderEmbed(box: HTMLElement, target: ItemInfo, alt: string, ser
         } else {
           const media = el(video ? 'video' : 'audio', 'kinko-embed-media');
           media.controls = true;
+          media.addEventListener('timeupdate', () => host.active?.());
           media.src = handle.url;
           box.replaceChildren(media);
         }
@@ -383,13 +385,13 @@ export function renderEmbed(box: HTMLElement, target: ItemInfo, alt: string, ser
 }
 
 /** 版の本文を、そのまま見せる。秘密の値は伏せ、押した時だけ出す */
-export function plainText(text: string): HTMLElement {
+export function plainText(raw: string): HTMLElement {
+  const text = raw.replace(/\r\n?/g, '\n');
   const box = el('div');
   const pre = el('pre', 'kinko-merge-pre', text);
   box.append(pre);
-  const lines = text.split('\n');
-  const secret = secretLines(lines);
-  const covered = lines.map((l, i) => (secret[i] ? coverLine(l) : l)).join('\n');
+  const secret = secretLines(text);
+  const covered = text.split('\n').map((l, i) => (secret[i] ? coverLine(l) : l)).join('\n');
   if (covered === text) return box;
   const btn = el('button', 'kinko-btn', '秘密の値を表示');
   btn.type = 'button';

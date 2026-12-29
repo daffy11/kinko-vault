@@ -46,7 +46,10 @@ export default class KinkoPlugin extends Plugin {
   /** サイドバーの木の開き方。項目の番号だけで、名前は持たない */
   private readonly treeState: TreeState = { open: true, expanded: new Set() };
   private readonly entries = new Entries(this.app, () => this.service, (m) => this.notice(m));
+  private readonly local = new ObsidianLocalState(this.app, () => this.settings.folder);
   private unlocking: Promise<boolean> | null = null;
+  /** 出ている解除の窓を、すぐ片付ける */
+  private dropUnlock: (() => void) | null = null;
   /** タブごとの、項目を開く操作の番号 */
   private readonly turns = new WeakMap<WorkspaceLeaf, number>();
 
@@ -54,7 +57,7 @@ export default class KinkoPlugin extends Plugin {
     this.settings = readSettings(await this.loadData());
     // 鍵の画面の「表示」を押すと、打ちかけのパスワードも普通の字の欄になる
     const typed = (): boolean => [...document.querySelectorAll<HTMLInputElement>('.kinko-root input')].some((i) => i.value !== '');
-    this.snapshots = guardSnapshots(this.app, () => this.service?.phase() === 'unlocked' || typed());
+    this.snapshots = guardSnapshots(this.app, () => this.service?.phase() === 'unlocked' || typed() || !!this.search?.secret());
     await this.openService();
     this.registerView(VAULT_VIEW, (leaf) => new KinkoView(leaf, this));
     this.registerView(ITEM_VIEW, (leaf) => new KinkoItemView(leaf, this));
@@ -92,9 +95,7 @@ export default class KinkoPlugin extends Plugin {
       });
     this.registerEvent(this.app.workspace.on('quit', (tasks) => tasks.add(async () => void (await this.lock(true)))));
 
-    const active = (): void => {
-      this.lastActivity = Date.now();
-    };
+    const active = (): void => this.touch();
     // タブを別の窓に出している時は、その窓での操作も数え、全部の窓が見えなくなった時だけ「離れた」とみなす
     const docs = new Set<Document>();
     const watch = (doc: Document): void => {
@@ -141,7 +142,7 @@ export default class KinkoPlugin extends Plugin {
       this.registerEvent(this.app.vault.on('create', (f) => touched(f.path)));
       this.registerEvent(this.app.vault.on('modify', (f) => touched(f.path)));
       this.registerEvent(this.app.vault.on('delete', (f) => touched(f.path)));
-      this.registerEvent(this.app.vault.on('rename', (f, old) => (touched(f.path), touched(old))));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => ('children' in f && this.followFolder(f.path, old), touched(f.path), touched(old))));
     });
   }
 
@@ -154,6 +155,9 @@ export default class KinkoPlugin extends Plugin {
     this.stopListening();
     // 更新や無効化で書きかけを失わないよう、保存を待ってからロックする。無効化では、本体が先にタブを閉じている
     const { service } = this;
+    // 鍵の計算の途中で外された時も、開いたまま残さない
+    this.dropUnlock?.();
+    service.on((ev) => void (ev.type === 'phase' && ev.phase === 'unlocked' && queueMicrotask(() => service.lock())));
     void this.saveAll(true)
       .catch(() => undefined)
       .finally(() => service.lock());
@@ -167,12 +171,12 @@ export default class KinkoPlugin extends Plugin {
   }
 
   private async openService(): Promise<void> {
-    const { folder } = this.settings;
+    const folder = (): string => this.settings.folder;
     this.stopListening();
     this.detachAll();
     this.service = await createKinkoService({
       storage: new ObsidianStorage(this.app, folder),
-      local: new ObsidianLocalState(this.app, folder),
+      local: this.local,
       kdf: browserKdf(kdfSource),
     });
     this.makeActions();
@@ -190,11 +194,23 @@ export default class KinkoPlugin extends Plugin {
       if (this.pruneTimer !== null) window.clearTimeout(this.pruneTimer);
       this.pruneTimer = null;
       if (ev.phase === 'unlocked')
-        this.pruneTimer = window.setTimeout(() => void this.service.prune({ retentionDays: this.settings.retentionDays }).catch(() => undefined), 20_000);
+        this.pruneTimer = window.setTimeout(() => this.service.clockSteady() && void this.service.prune({ retentionDays: this.settings.retentionDays }).catch(() => undefined), 20_000);
       else void this.clipboard.clear();
     });
   }
 
+  /** 金庫のフォルダーか、その親の名前や場所が、Obsidian の中で変わった。設定も合わせ、開いたまま続ける */
+  private followFolder(now: string, old: string): void {
+    const { folder } = this.settings;
+    if (folder !== old && !folder.startsWith(old + '/')) return;
+    const { vaultId } = this.local.load() ?? {};
+    this.settings.folder = now + folder.slice(old.length);
+    // 端末の記録は、フォルダーの名前で置いてある
+    if (vaultId) this.local.adopt(vaultId);
+    void this.saveData(this.settings);
+    this.explorer?.sync();
+    this.notice(`金庫のフォルダーが「${this.settings.folder}」に変わったため、金庫の設定も合わせました。`);
+  }
   async changeFolder(folder: string): Promise<boolean> {
     if (folder === this.settings.folder) return false;
     // 金庫のフォルダーは一覧から隠す。普段のファイルが入った所を選ぶと、それも見えなくなる
@@ -327,10 +343,13 @@ export default class KinkoPlugin extends Plugin {
         if (over) return;
         over = true;
         stop();
+        // 計算の途中で閉じた時は、後から開いたままにしない
+        if (service.phase() !== 'unlocked') auth?.cancel();
         auth?.destroy();
-        this.unlocking = null;
+        this.unlocking = this.dropUnlock = null;
         done(service.phase() === 'unlocked');
       };
+      this.dropUnlock = () => (modal.containerEl.hide(), modal.close(), finish());
       const stop = service.on((ev) => {
         if (ev.type !== 'phase') return;
         modal.containerEl.addClass('kinko-is-leaving');
@@ -477,7 +496,7 @@ export default class KinkoPlugin extends Plugin {
   private dressBox(box: HTMLElement): void {
     box.toggleClass('kinko-is-mobile', Platform.isMobile);
     // iPhone のサイドバーは別の画面にあり、そこでの操作は、本体の画面の見張りに届かない
-    for (const type of ['pointerdown', 'wheel', 'touchmove'] as const) box.addEventListener(type, () => (this.lastActivity = Date.now()), { passive: true });
+    for (const type of ['pointerdown', 'wheel', 'touchmove'] as const) box.addEventListener(type, () => this.touch(), { passive: true });
   }
   private detachAll(): void {
     this.explorer?.destroy();
@@ -628,7 +647,7 @@ export default class KinkoPlugin extends Plugin {
   }
   private onShow(): void {
     // 背面では時計が止まることがあるので、戻った時に経過時間で決める
-    const due = this.hiddenAt !== null && Date.now() - this.hiddenAt >= this.settings.hideSeconds * 1000;
+    const due = this.idle() || (this.hiddenAt !== null && Date.now() - this.hiddenAt >= this.settings.hideSeconds * 1000);
     this.hiddenAt = null;
     void (async () => {
       if (due) await this.lock(true);
@@ -636,11 +655,21 @@ export default class KinkoPlugin extends Plugin {
       this.refreshSoon();
     })();
   }
+  /** 操作しない時間が、設定の長さを過ぎているか */
+  private idle(): boolean {
+    return this.service.phase() === 'unlocked' && Date.now() - this.lastActivity >= this.settings.idleMinutes * 60_000;
+  }
+  /** 操作があった。スリープや背面で見張りの時計が止まっていた間に時間が過ぎていれば、続けずにロックする */
+  private touch(): void {
+    const late = this.idle();
+    this.lastActivity = Date.now();
+    if (late) void this.lock(true);
+  }
   private checkTimers(): void {
     if (this.service.phase() !== 'unlocked') return;
     const now = Date.now();
     const hidden = this.hiddenAt !== null && now - this.hiddenAt >= this.settings.hideSeconds * 1000;
-    if (!hidden && now - this.lastActivity < this.settings.idleMinutes * 60_000) return;
+    if (!hidden && !this.idle()) return;
     this.lastActivity = now; // 保存できずロックを中止した時に、知らせを出し続けない
     void this.lock(true);
   }
@@ -658,7 +687,7 @@ export default class KinkoPlugin extends Plugin {
     return {
       mobile: Platform.isMobile,
       notice: (m) => this.notice(m),
-      active: () => (this.lastActivity = Date.now()),
+      active: () => this.touch(),
       entries: { count: (ids) => this.entries.count(ids), removed: (ids) => this.entries.soon(ids) },
       settings: () => ({ ...this.settings, openIn: this.settingsOpenIn() }),
       copySecret: (text) => this.clipboard.copy(text, this.settings.clipboardSeconds),
@@ -701,10 +730,13 @@ export default class KinkoPlugin extends Plugin {
       exportFile: async (name, mime, data) => {
         const file = new File([data as Uint8Array<ArrayBuffer>], name, { type: mime });
         if (Platform.isMobile && navigator.canShare?.({ files: [file] })) {
-          await navigator.share({ files: [file] }).catch((e: unknown) => {
-            if (!(e instanceof DOMException && e.name === 'AbortError')) throw e;
-          });
-          return;
+          return navigator.share({ files: [file] }).then(
+            () => true,
+            (e: unknown) => {
+              if (e instanceof DOMException && e.name === 'AbortError') return false;
+              throw e;
+            },
+          );
         }
         const url = URL.createObjectURL(file);
         const a = document.createElement('a');
@@ -712,6 +744,7 @@ export default class KinkoPlugin extends Plugin {
         a.download = name;
         a.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        return true;
       },
       openExternal: (url) => {
         if (/^(https?|mailto):/i.test(url)) window.open(url);

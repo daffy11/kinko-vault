@@ -8,7 +8,7 @@ import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view
 import { tags as t } from '@lezer/highlight';
 import type { EditorOptions, KinkoHost, NoteEditor } from '../core/api.ts';
 import { editorFind, findMarks } from './find-marks.ts';
-import { putText, secretCards } from './secret-cards.ts';
+import { putText, secretCards, swapText } from './secret-cards.ts';
 import { el, forgetTyping, iconButton } from './types.ts';
 
 const highlight = HighlightStyle.define([
@@ -214,14 +214,10 @@ export function createOwnEditor(parent: HTMLElement, options: EditorOptions, hos
   return {
     slot,
     getText: () => view.state.doc.toString(),
-    setText(text) {
-      const { main } = view.state.selection;
+    setText(text, own = false) {
       const { scrollTop } = view.scrollDOM;
       quiet = true;
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-        selection: EditorSelection.range(Math.min(main.anchor, text.length), Math.min(main.head, text.length)),
-      });
+      swapText(view, text, own);
       quiet = false;
       view.scrollDOM.scrollTop = scrollTop;
     },

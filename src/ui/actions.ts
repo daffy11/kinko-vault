@@ -1,6 +1,6 @@
 // 項目の操作（作る・名前・移動・ごみ箱・取り込み・書き出し）。サイドバー・ノートの画面・一覧の画面で同じ物を使う。
 import type { Id, ItemInfo, KinkoHost, KinkoService, MenuEntry, UiCommand } from '../core/api.ts';
-import { freeName, importFiles } from './files.ts';
+import { freeName, importFiles, skippedNote } from './files.ts';
 import type { ModalController } from './modal.ts';
 import { TEMPLATES, templateText } from './templates.ts';
 import { displayName, el, getErrorMessage, isTextItem } from './types.ts';
@@ -42,7 +42,7 @@ export interface Actions {
    */
   hereEntries(item: ItemInfo | null, note: NoteActs | null, later?: Later): MenuEntry[];
   /** 金庫を変える操作を行い、失敗だけを知らせる */
-  change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean>;
+  change(run: () => Promise<unknown>, done: string | (() => string), failed: string): Promise<boolean>;
   chooseFiles(parentId: Id | null, accept?: string): void;
   takeFiles(parentId: Id | null, files: File[]): Promise<void>;
   move(id: Id, to: Id | null): Promise<unknown>;
@@ -64,12 +64,13 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
     if (files.length) void takeFiles(pickInto, files);
   });
 
-  async function change(run: () => Promise<unknown>, done: string, failed: string): Promise<boolean> {
+  async function change(run: () => Promise<unknown>, done: string | (() => string), failed: string): Promise<boolean> {
     const gen = generation();
     try {
       await run();
       if (!live(gen)) return false;
-      if (done) host.notice(done);
+      const said = typeof done === 'string' ? done : done();
+      if (said) host.notice(said);
       return true;
     } catch (e) {
       if (gen === generation()) host.notice(getErrorMessage(e, failed));
@@ -89,14 +90,16 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
     if (service.phase() !== 'unlocked') return host.notice('金庫がロックされたため、取り込みませんでした。解除して、もう一度選んでください。');
     let made: { id: Id }[];
     let n = 0;
+    const skipped: string[] = [];
     try {
-      made = await importFiles(service, parentId, files, { each: () => (n++, host.active?.()) });
+      made = await importFiles(service, parentId, files, { each: () => (n++, host.active?.()), skip: (name) => skipped.push(name) });
     } catch (e) {
       const why = service.phase() === 'unlocked' ? getErrorMessage(e, '') : '金庫がロックされました。';
       return host.notice(`${files.length} 件のうち ${n} 件を取り込んだ所で止まりました。${why}残りは、もう一度選んでください。`);
     }
     if (service.phase() !== 'unlocked') return;
-    host.notice(`${made.length} 件を取り込みました。元のファイルは消していません。`);
+    if (made.length) host.notice(`${made.length} 件を取り込みました。元のファイルは消していません。`);
+    if (skipped.length) host.notice(skippedNote(skipped));
     if (made.length === 1) nav.open(made[0]!.id);
   }
   async function createFolder(parentId: Id | null): Promise<void> {
@@ -196,14 +199,14 @@ export function createActions(service: KinkoService, host: KinkoHost, modal: Mod
       danger: true,
     });
     if (!ok || service.phase() !== 'unlocked') return;
+    let sent = false;
     await change(
       async () => {
         await nav.save();
         const data = await service.read(item.id);
-        await host.exportFile(item.name, item.mime ?? 'application/octet-stream', data);
-        data.fill(0);
+        sent = await host.exportFile(item.name, item.mime ?? 'application/octet-stream', data).finally(() => data.fill(0));
       },
-      '書き出しました。',
+      () => (sent ? '書き出しました。' : ''),
       '書き出せませんでした。',
     );
   }

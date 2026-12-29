@@ -1,7 +1,7 @@
 // ノートと文字ファイルの画面。前からあるノートは閲覧で、新しいノートは編集で開く。
 import type { EditorOptions, Id, ItemInfo, KinkoHost, KinkoService, NoteEditor, UiCommand } from '../core/api.ts';
 import type { FindTarget } from '../core/page-find.ts';
-import { freeName, importFiles, safeName } from './files.ts';
+import { freeName, importFiles, safeName, skippedNote } from './files.ts';
 import { createFindBar } from './find-bar.ts';
 import { readFind } from './find-read.ts';
 import { placePassword, secretRows } from '../core/secrets.ts';
@@ -119,6 +119,10 @@ export function mountNoteView(
   /** 編集中に届いた、新しい版 */
   let arrived: Id | null = null;
   let reloads = 0;
+  /** 届いているのに読めなかった版。同じ物を、読み直すたびに試さない */
+  let missed: Id | null = null;
+  /** その版の内容が、この端末に全部届いているか */
+  const here = (rev: Id): boolean => service.revisions(item!.id).some((r) => r.revId === rev && r.available);
 
   const isStale = (): boolean => destroyed || getGeneration() !== startGen || service.phase() !== 'unlocked';
 
@@ -199,7 +203,7 @@ export function mountNoteView(
     box.addEventListener('keydown', onKey);
     box.addEventListener('paste', (e) => {
       e.preventDefault();
-      document.execCommand('insertText', false, (e.clipboardData?.getData('text/plain') ?? '').replace(/\s+/g, ' '));
+      box.ownerDocument.execCommand('insertText', false, (e.clipboardData?.getData('text/plain') ?? '').replace(/\s+/g, ' '));
     });
     box.addEventListener('blur', () => void named());
     return { el: box, get: () => box.textContent ?? '', set: (t) => void (box.textContent = last = t), typed: () => box.textContent !== last, accept: (t) => void (last = t) };
@@ -325,7 +329,7 @@ export function mountNoteView(
       else {
         // 閲覧のまま入れる。キーボードも出さない
         text = before.slice(0, edit.from) + edit.insert + before.slice(edit.to);
-        editor?.setText(text);
+        editor?.setText(text, true);
         if (reading) preview?.update((drawn = text));
       }
       void save().catch(() => undefined);
@@ -386,6 +390,7 @@ export function mountNoteView(
       },
       onTakeSecret(how, text) {
         if (how === 'covered') return host.notice('秘密の値は、伏せたままコピーしました。値も要る時は、続けてもう一度コピーしてください。');
+        if (how === 'kept') return host.notice('伏せてある秘密の値の中は、置き換えていません。変える時は、欄の鉛筆で開いて直してください。');
         if (how === 'cut') return host.notice('伏せてある秘密の値も切り取りました。クリップボードに残ります。');
         // 値が入った物は、欄の「コピー」と同じく、時間が過ぎたら消す。いまのコピーが済んでから入れ直す
         window.setTimeout(() => {
@@ -429,7 +434,10 @@ export function mountNoteView(
       linkNames: () => service.items().flatMap((i) => (i.kind === 'file' && i.id !== item?.id ? [displayName(i)] : [])),
       async importFiles(files) {
         try {
-          return (await importFiles(service, near(), files, { unique: true, each: () => host.active?.() })).map((f) => f.name);
+          const skipped: string[] = [];
+          const made = await importFiles(service, near(), files, { unique: true, each: () => host.active?.(), skip: (n) => skipped.push(n) });
+          if (skipped.length) host.notice(skippedNote(skipped));
+          return made.map((f) => f.name);
         } catch (e) {
           host.notice(getErrorMessage(e, '取り込めませんでした。'));
           return [];
@@ -451,7 +459,7 @@ export function mountNoteView(
     if (next === undefined || next === lines[line]) return;
     lines[line] = next;
     text = lines.join('\n');
-    editor?.setText(text);
+    editor?.setText(text, true);
     void save().catch(() => undefined);
   }
 
@@ -546,7 +554,7 @@ export function mountNoteView(
     // 触れただけの時と、空にして離れた時は、いまの名前にする（名前に使えない字を含む物も、勝手に直さない）
     if (!name!.typed() || !stem || stem === shown) return retitle(shown);
     try {
-      const next = freeName(service, item.parentId, stem + item.name.slice(shown.length));
+      const next = freeName(service, item.parentId, stem + item.name.slice(shown.length), { self: item.id });
       await service.rename(item.id, next);
       if (isStale()) return;
       item = service.item(item.id) ?? item;
@@ -595,8 +603,9 @@ export function mountNoteView(
     message.hidden = true;
     failed = false;
     if (!loaded) setStatus('loading');
+    let want = rev ?? item.revId;
     try {
-      const want = rev ?? service.item(item.id)?.revId ?? item.revId;
+      want = rev ?? service.item(item.id)?.revId ?? item.revId;
       const raw = await service.readText(item.id, want);
       if (isStale() || seq !== reloads) return;
       // 読んでいる間に書き足された分を、消さない
@@ -605,14 +614,16 @@ export function mountNoteView(
         remote.hidden = false;
         return;
       }
+      // 書きかけを捨てて読み直した時だけは、「元に戻す」で取り戻せるようにする
+      const discarded = before !== null && before !== saved;
       crlf = raw.includes('\r\n');
       // 単独の CR も、編集欄では改行になる。そろえておかないと、開いただけで書きかけになる
       text = saved = raw.replace(/\r\n?/g, '\n');
       base = want;
-      arrived = null;
+      arrived = missed = null;
       remote.hidden = true;
       stopTimer();
-      editor?.setText(text);
+      editor?.setText(text, discarded);
       const first = !loaded;
       loaded = true;
       paint();
@@ -625,6 +636,15 @@ export function mountNoteView(
     } catch (e) {
       if (isStale() || seq !== reloads) return;
       const waiting = getErrorCode(e) === 'not-arrived';
+      if (!waiting) missed = want;
+      if (before !== null) {
+        // 書いている文も、いま見せている本文も、そのまま残す
+        if (changed()) {
+          arrived = want;
+          remote.hidden = false;
+        } else setStatus(waiting ? 'waiting' : 'saved', waiting ? '新しい版の同期待ち' : '');
+        return host.notice(waiting ? '新しい版の内容が、まだ全部届いていません。いまの本文のまま続けられます。' : getErrorMessage(e, '新しい版を読めませんでした。'));
+      }
       loaded = false;
       failed = true;
       queue = [];
@@ -666,14 +686,19 @@ export function mountNoteView(
       // リンク先の名前と埋め込みが変わったかもしれない。次に閲覧へ移る時に描き直す
       drawn = null;
       paint();
+      // 待っていた内容が届いたか、読めなかった版の次が届いた
+      if (!loaded && failed && latest.revId !== missed && here(latest.revId)) return void load();
       // 開いている版がまだ先端なら、代表が別の枝へ移っても（分岐）、自分の文を差し替えない
       if (!loaded || busy || latest.revId === base || service.revisions(item.id).some((r) => r.revId === base && r.head)) return;
       // 名前や場所が変わっただけなら、本文はそのまま、続きを新しい版から書く
-      if (service.sameContent(item.id, base, latest.revId)) return void (base = latest.revId);
-      if (changed()) {
+      if (service.sameContent(item.id, base, latest.revId)) {
+        base = latest.revId;
+        if (!changed()) setStatus('saved');
+      } else if (changed()) {
         arrived = latest.revId;
         remote.hidden = false;
-      } else void load(latest.revId);
+      } else if (!here(latest.revId)) setStatus('waiting', '新しい版の同期待ち');
+      else if (latest.revId !== missed) void load(latest.revId);
     },
     commands: () => ({
       ...(!failed && { find: () => whenLoaded(() => finder.open()) }),

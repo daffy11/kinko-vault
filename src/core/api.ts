@@ -53,7 +53,9 @@ export interface Warning {
     | 'unreadable' // 読めない・壊れた・届いていないファイル
     | 'incomplete-epoch' // 主鍵の作り直し後、まだ全部届いていない
     | 'newer-epoch' // もっと新しい世代の鍵がある（古いパスワードで開いた）
+    | 'vault-missing' // 開いている間に、金庫のファイルが丸ごと無くなった
     | 'old-epoch-changes' // 前の世代に、取り込んでいない版がある
+    | 'old-epoch-blind' // 前の世代に、取り込んでいない版があるかを確かめられない物がある
     | 'old-epoch-present' // 前の世代がまだ残っている
     | 'two-passwords' // 2 台で別々にパスワードを変え、両方が使える
     | 'damaged-key' // 鍵ファイルの控えが壊れている
@@ -207,8 +209,8 @@ export interface NoteEditor {
   /** 本文の上の、本文と一緒に送られる所。題と保存の状態を置く */
   slot: HTMLElement;
   getText(): string;
-  /** 同期で届いた本文に差し替える。onChange は呼ばない */
-  setText(text: string): void;
+  /** 本文を差し替える。onChange は呼ばない。own は、利用者が閲覧の画面で変えた物。別の端末の版は「元に戻す」に入れない */
+  setText(text: string, own?: boolean): void;
   focus(): void;
   /** 閲覧に切り替えて隠れた時と、ページ内検索を開いた時。編集の命令が本文に効かないようにし、置き換えの欄を閉じる */
   rest(): void;
@@ -229,8 +231,8 @@ export interface EditorOptions {
   markdown: boolean;
   /** ```secret の中身を伏せたカード。edit は、その欄を書き換えられる形に開く */
   secretCard(raw: string, edit: () => void): { el: HTMLElement; destroy(): void };
-  /** 伏せた欄をまたいで写した。covered: 値は伏せて写した / all: 続けてもう一度コピーしたので、値も入っている / cut: 切り取ったので、値も入っている */
-  onTakeSecret(how: 'covered' | 'all' | 'cut', text: string): void;
+  /** 伏せた欄をまたいで写した。covered: 値は伏せて写した / all: 続けてもう一度コピーしたので、値も入っている / cut: 切り取ったので、値も入っている / kept: 置き換えたが、伏せた欄の中はそのまま */
+  onTakeSecret(how: 'covered' | 'all' | 'cut' | 'kept', text: string): void;
   onChange(): void;
   onSave(): void;
   onToggleMode(): void;
@@ -264,8 +266,8 @@ export interface KinkoHost {
   active?(): void;
   /** 値をコピーする。seconds は自動で消すまでの秒数（0 は自動で消さない）、end は消した結果 */
   copySecret(text: string): Promise<{ seconds: number; end: Promise<CopyEnd> }>;
-  /** 平文のまま端末へ書き出す。呼ぶ前の確認は画面側で行う。 */
-  exportFile(name: string, mime: string, data: Uint8Array): Promise<void>;
+  /** 平文のまま端末へ書き出す。呼ぶ前の確認は画面側で行う。利用者が共有の画面でやめたら false */
+  exportFile(name: string, mime: string, data: Uint8Array): Promise<boolean>;
   /** 外部リンクを開く。http / https / mailto だけ渡すこと。 */
   openExternal(url: string): void;
   /** pdf.js の本体（pdfjsLib）を返す */

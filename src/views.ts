@@ -223,10 +223,10 @@ export class KinkoItemView extends ItemView {
   override async setState(state: unknown, result: ViewStateResult): Promise<void> {
     await super.setState(state, result);
     const id = (state as { id?: unknown } | null)?.id;
-    if (typeof id !== 'string') return;
     const before = this.pane.itemId();
+    // 新しいノート（番号がまだ無い）へ移る時も、「戻る」で元の項目に戻れるようにする
     if (before && before !== id) (result as ViewStateResult & { history?: boolean }).history = true;
-    this.pane.show({ id });
+    if (typeof id === 'string') this.pane.show({ id });
   }
   override onPaneMenu(menu: Menu, source: string): void {
     this.pane.menu(menu);
